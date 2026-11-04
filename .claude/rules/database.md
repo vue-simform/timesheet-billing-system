@@ -15,8 +15,10 @@ paths:
 
 ## Migrations
 - Never edit a migration that has already been applied/committed. Add a new one.
-- Triggers, CHECK constraints and partial indexes go in hand-written SQL via `--create-only`.
+- Triggers and CHECK constraints go in hand-written SQL via `--create-only` (in their own migration folder, so generated SQL stays untouched).
 - `prisma migrate deploy` is the only way migrations run in Docker. Never use `db push` outside throwaway experiments.
+- Prisma 6 drops indexes it doesn't know about, so **no partial or expression indexes** in hand-written SQL. CHECK constraints and triggers are safe. After any schema change, `prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma` must report "No difference detected".
+- Tests never run `prisma migrate reset`. The test DB is prepared with `migrate deploy` + `TRUNCATE` (`tests/globalSetup.ts`), and only databases named `*_test` are allowed.
 
 ## Queries
 - Use `select` to fetch only the fields you need. Never select `passwordHash` outside the auth service.
@@ -25,7 +27,7 @@ paths:
 - Any operation that writes more than one row/table (submit, approve, lock, edit-after-submit) runs in `prisma.$transaction(async (tx) => ...)`, and the audit row is written with the same `tx`.
 - Keep transactions short: no HTTP calls or heavy computation inside them.
 - Raw SQL only through tagged templates (`$queryRaw\`...\``). Cast `SUM(numeric)` results explicitly and convert `Decimal`/`bigint` before JSON.
-- Use the single shared client in `lib/prisma.ts` and never create another `PrismaClient`. Pool size is set by `connection_limit` in `DATABASE_URL`.
+- App code uses the single shared client in `lib/prisma.ts` and never creates another `PrismaClient` (separate processes like `scripts/seed.ts` and `tests/globalSetup.ts` own their own). Pool size is set by `connection_limit` in `DATABASE_URL`.
 
 ## Reports
 - Rollups are computed on read with `GROUP BY` on indexed columns. Run `EXPLAIN ANALYZE` on every report query against the 2-year seed, and record it in `docs/perf.md`. A seq scan on `TimeEntry` is a bug to fix with an index.

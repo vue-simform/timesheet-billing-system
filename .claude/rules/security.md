@@ -21,7 +21,7 @@ paths:
 - API testing in Postman: call login and Postman stores the cookie automatically. Never add a "token in body" shortcut for convenience.
 
 ## Authorization
-- Every route except `POST /api/auth/login` and `GET /api/health` uses `requireAuth`. Role-gated routes add `requireRole(...)`.
+- Every route except `POST /api/auth/login`, `POST /api/auth/logout` (must work with an expired cookie) and `GET /api/health` uses `requireAuth`. Add each new protected route to the "no anonymous access" list in `tests/auth.test.ts`. Role-gated routes add `requireRole(...)`.
 - **Ownership goes in the query**, not after it: `findFirst({ where: { id, userId: req.user.id } })` and return **404** when missing, so other users' IDs aren't leaked.
 - Manager actions check the target user's `managerId === req.user.id` (403 otherwise). Manager report queries are scoped to the manager's own projects.
 - Never trust IDs, roles, or `userId` from the request body. Identity comes only from `req.user`.

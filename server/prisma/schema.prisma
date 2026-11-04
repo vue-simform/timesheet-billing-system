@@ -1,6 +1,8 @@
-// Phase 0: datasource + generator only.
-// Models (User, Project, Task, TimeEntry, WeeklySubmission, LockedPeriod, AuditLog)
-// are added in Phase 1.
+// Raw-SQL extras that Prisma can't model live in the migrations:
+//   - CHECK constraints (hours range/step, Monday weekStart, lowercase email, ...)
+//   - partial unique index: one active lock per month
+//   - AuditLog append-only trigger
+//   - Phase 4: enforce_period_lock trigger on TimeEntry
 
 generator client {
   provider      = "prisma-client-js"
@@ -10,4 +12,154 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
+}
+
+enum Role {
+  CONTRIBUTOR
+  MANAGER
+  FINANCE
+}
+
+enum SubmissionStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+enum AuditAction {
+  SUBMIT
+  APPROVE
+  REJECT
+  LOCK
+  UNLOCK
+  ENTRY_EDIT_AFTER_SUBMIT
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique // always stored lowercase (CHECK constraint)
+  passwordHash String
+  name         String
+  role         Role
+  managerId    String?  @db.Uuid
+  timezone     String   @default("UTC") // IANA
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  manager         User?              @relation("Reports", fields: [managerId], references: [id], onDelete: Restrict)
+  reports         User[]             @relation("Reports")
+  managedProjects Project[]
+  timeEntries     TimeEntry[]
+  submissions     WeeklySubmission[] @relation("SubmissionOwner")
+  decisions       WeeklySubmission[] @relation("SubmissionDecider")
+  locks           LockedPeriod[]
+  auditLogs       AuditLog[]
+
+  @@index([managerId])
+}
+
+model Project {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  timezone    String // IANA, e.g. "America/New_York"
+  budgetHours Decimal  @db.Decimal(10, 2)
+  managerId   String   @db.Uuid
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  manager     User        @relation(fields: [managerId], references: [id], onDelete: Restrict)
+  tasks       Task[]
+  timeEntries TimeEntry[]
+
+  @@index([managerId])
+}
+
+model Task {
+  id        String @id @default(uuid()) @db.Uuid
+  projectId String @db.Uuid
+  name      String
+
+  project     Project     @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  timeEntries TimeEntry[]
+
+  @@unique([projectId, name])
+  // Target of TimeEntry's composite FK, so the DB guarantees a task belongs to the entry's project.
+  @@unique([id, projectId])
+}
+
+model TimeEntry {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @db.Uuid
+  projectId    String   @db.Uuid
+  taskId       String   @db.Uuid
+  workDate     DateTime @db.Date // date in the project's home timezone
+  hours        Decimal  @db.Decimal(5, 2) // 0.25 steps, (0, 24] (CHECK constraint)
+  billable     Boolean
+  note         String?
+  submissionId String?  @db.Uuid
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  user       User              @relation(fields: [userId], references: [id], onDelete: Restrict)
+  project    Project           @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  task       Task              @relation(fields: [taskId, projectId], references: [id, projectId], onDelete: Restrict)
+  submission WeeklySubmission? @relation(fields: [submissionId], references: [id], onDelete: SetNull)
+
+  @@index([userId, workDate])
+  @@index([projectId, workDate])
+  @@index([taskId])
+  @@index([submissionId])
+}
+
+model WeeklySubmission {
+  id          String           @id @default(uuid()) @db.Uuid
+  userId      String           @db.Uuid
+  weekStart   DateTime         @db.Date // always a Monday (CHECK constraint)
+  status      SubmissionStatus @default(DRAFT)
+  submittedAt DateTime?        @db.Timestamptz(3)
+  decidedById String?          @db.Uuid
+  decidedAt   DateTime?        @db.Timestamptz(3)
+  reason      String?
+  createdAt   DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime         @updatedAt @db.Timestamptz(3)
+
+  user      User        @relation("SubmissionOwner", fields: [userId], references: [id], onDelete: Restrict)
+  decidedBy User?       @relation("SubmissionDecider", fields: [decidedById], references: [id], onDelete: Restrict)
+  entries   TimeEntry[]
+
+  @@unique([userId, weekStart])
+  @@index([status, weekStart])
+  @@index([decidedById])
+}
+
+model LockedPeriod {
+  id          String    @id @default(uuid()) @db.Uuid
+  periodStart DateTime  @db.Date // first day of month
+  periodEnd   DateTime  @db.Date // last day of month
+  lockedById  String    @db.Uuid
+  lockedAt    DateTime  @default(now()) @db.Timestamptz(3)
+  unlockedAt  DateTime? @db.Timestamptz(3) // stretch: unlock-with-reason
+
+  lockedBy User @relation(fields: [lockedById], references: [id], onDelete: Restrict)
+
+  @@index([periodStart, periodEnd])
+  @@index([lockedById])
+}
+
+// Append-only: a DB trigger rejects UPDATE and DELETE.
+model AuditLog {
+  id         String      @id @default(uuid()) @db.Uuid
+  actorId    String      @db.Uuid
+  action     AuditAction
+  entityType String
+  entityId   String      @db.Uuid
+  before     Json?
+  after      Json?
+  createdAt  DateTime    @default(now()) @db.Timestamptz(3)
+
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([entityType, entityId, createdAt])
+  @@index([actorId])
 }

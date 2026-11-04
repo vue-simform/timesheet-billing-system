@@ -9,4 +9,15 @@ export const http = axios.create({
   withCredentials: true,
 });
 
-// Phase 1: response interceptor clears the auth store and redirects to /login on 401.
+// These calls handle their own 401 (bad credentials / no session yet), so they must not trigger a redirect.
+const SESSION_PROBES = new Set(['/auth/login', '/auth/me']);
+
+// Called once from main.ts so this module doesn't import the router or stores (avoids cycles).
+export function onSessionExpired(handler: () => void) {
+  http.interceptors.response.use(undefined, (error: unknown) => {
+    if (axios.isAxiosError(error) && error.response?.status === 401 && !SESSION_PROBES.has(error.config?.url ?? '')) {
+      handler();
+    }
+    return Promise.reject(error);
+  });
+}
