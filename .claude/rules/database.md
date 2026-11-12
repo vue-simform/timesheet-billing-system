@@ -18,6 +18,8 @@ paths:
 - Triggers and CHECK constraints go in hand-written SQL via `--create-only` (in their own migration folder, so generated SQL stays untouched).
 - `prisma migrate deploy` is the only way migrations run in Docker. Never use `db push` outside throwaway experiments.
 - Prisma 6 drops indexes it doesn't know about, so **no partial or expression indexes** in hand-written SQL. CHECK constraints and triggers are safe. After any schema change, `prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma` must report "No difference detected".
+- `migrate dev` can stop for an interactive prompt (e.g. a new unique index). Generate SQL instead with `prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --script`, then save it as a new migration. **Migration files must be UTF-8 without a BOM**: Postgres fails on the BOM that Windows PowerShell 5 `Set-Content`/`Out-File` adds.
+- Raw SQL against `uuid`/`date` columns needs explicit casts: `${id}::uuid`, `${date}::date`.
 - Tests never run `prisma migrate reset`. The test DB is prepared with `migrate deploy` + `TRUNCATE` (`tests/globalSetup.ts`), and only databases named `*_test` are allowed.
 
 ## Queries

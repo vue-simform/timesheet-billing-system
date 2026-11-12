@@ -2,6 +2,8 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import * as authApi from '@/api/auth.api';
 import type { User } from '@/types/auth';
+import { useProjectsStore } from './projects';
+import { useTimesheetStore } from './timesheet';
 
 // Holds only the user profile. The session itself is the httpOnly cookie, which JS cannot read.
 export const useAuthStore = defineStore('auth', () => {
@@ -36,9 +38,12 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  // Drops the profile and every per-user cache, so the next user never sees the previous one's data.
   function clear() {
     user.value = null;
     sessionCheck = Promise.resolve();
+    useProjectsStore().reset();
+    useTimesheetStore().reset();
   }
 
   return { user, isAuthenticated, ensureSession, login, logout, clear };
