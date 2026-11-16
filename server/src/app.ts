@@ -31,10 +31,22 @@ export function createApp() {
       logger,
       genReqId,
       customLogLevel,
+      // Docker probes /api/health every 10s; logging each one is noise.
+      autoLogging: { ignore: (req) => req.url === '/api/health' },
+      // Lean request logs: no headers or bodies (less I/O, nothing sensitive to leak).
+      serializers: {
+        req: (req: { id: string; method: string; url: string }) => ({ id: req.id, method: req.method, url: req.url }),
+        res: (res: { statusCode: number }) => ({ statusCode: res.statusCode }),
+      },
     }),
   );
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
+  // API responses are per-user; never let a browser or proxy cache them.
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
   app.use('/api', apiLimiter, originCheck, apiRouter);
 

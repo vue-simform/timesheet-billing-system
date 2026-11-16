@@ -19,7 +19,28 @@ docker compose up --build
 | API health | http://localhost:4000/api/health |
 | Postgres | `localhost:5432` (user/pass/db from `.env`) |
 
-The server container runs `prisma migrate deploy` before it starts.
+On start, the server container runs `prisma migrate deploy`, then seeds demo data if the database has no users yet (`SEED_DEMO_DATA=true` is set only in `docker-compose.yml`).
+
+## Demo users
+
+All demo accounts use the password **`Demo@Pass2026`** (local demo data only).
+
+| Email | Role | Manager | Lands on |
+|-------|------|---------|----------|
+| `finance@example.com` | Finance | – | Lock periods |
+| `manager.a@example.com` | Manager (team A) | – | Approvals |
+| `manager.b@example.com` | Manager (team B) | – | Approvals |
+| `asha@example.com`, `ben@example.com`, `chloe@example.com` | Contributor | manager.a | My timesheet |
+| `dev@example.com`, `elena@example.com`, `farid@example.com` | Contributor | manager.b | My timesheet |
+
+Seeded projects (3 tasks each), entries Mon Oct 19 – Fri Oct 30, 2026 (8 h per contributor per weekday):
+
+| Project | Timezone | Manager | Budget | Logged | Billable |
+|---------|----------|---------|-------:|-------:|---------:|
+| Atlas Billing Portal | America/New_York | A | 400 h | 150 h | 150 h |
+| Beacon Mobile App | Europe/London | A | 300 h | 90 h | 45 h |
+| Comet Data Platform | Asia/Kolkata | B | 350 h | 150 h | 150 h |
+| Delta Support Desk | Australia/Sydney | B | 60 h | 90 h | 45 h (**over budget**) |
 
 ## Local development (without Docker for the app)
 
@@ -30,6 +51,7 @@ docker compose up -d db          # just Postgres
 cd server
 npm install
 npm run prisma:deploy            # apply migrations
+npm run seed                     # demo data (skips if users exist)
 npm run dev                      # http://localhost:4000
 
 cd ../client
@@ -37,7 +59,24 @@ npm install
 npm run dev                      # http://localhost:5173 (proxies /api -> :4000)
 ```
 
-Tests: `cd server && npm test`
+Wipe and re-seed the **dev** database: `cd server && npm run db:reset`.
+
+### Tests
+
+```bash
+docker compose up -d db          # tests need Postgres
+cd server && npm test
+```
+
+Integration tests use a separate `<db>_test` database (e.g. `timesheet_test`). Each run applies migrations with `migrate deploy`, truncates the tables, and loads the same deterministic seed. The setup refuses to run against any database whose name doesn't end in `_test`.
+
+## Authentication
+
+- `POST /api/auth/login {email, password}` checks the bcrypt hash (cost 12) and sets the JWT in an `HttpOnly; Secure; SameSite=Strict; Path=/api` cookie. The response body contains only the user profile, never the token.
+- `GET /api/auth/me` returns the current user (the client calls it on load to restore the session).
+- `POST /api/auth/logout` clears the cookie.
+- Wrong email and wrong password return the same `401 Invalid email or password` with the same timing. Login is rate limited to 10 failed attempts per 15 min per IP.
+- **Postman:** call login first; Postman stores the cookie and sends it on later `/api` requests.
 
 ## Project layout
 
@@ -109,6 +148,8 @@ Full rules: [CLAUDE.md](CLAUDE.md) and [.claude/rules/](.claude/rules/).
 | Errors | One JSON error shape, no stack traces or SQL leaked, `requestId` on 500s |
 | Logging | Pino with `X-Request-Id` correlation; auth headers, cookies, passwords and tokens redacted; slow-query warnings (≥ `SLOW_QUERY_MS`) |
 | Config | All env vars Zod-validated at boot; `JWT_SECRET` ≥ 32 chars |
+| Auth | bcrypt cost 12, same 401 and timing for unknown email and wrong password, JWT pinned to HS256 with issuer/audience, token only read from the cookie, `Cache-Control: no-store` on all API responses, open-redirect-safe post-login redirect |
+| Database | Native `uuid` keys; CHECK constraints (hours 0–24 in 0.25 steps, Monday week starts, whole-month locks, lowercase emails); composite FK so an entry's task always belongs to its project; append-only `AuditLog` trigger; FK indexes |
 | Process | Request/header/keep-alive timeouts, graceful shutdown with a drain deadline, crash on unhandled rejections |
 | Containers | Non-root server and nginx, multi-stage images with prod deps only, healthchecks, `no-new-privileges`, Postgres and API bound to 127.0.0.1 |
 | Client delivery | nginx CSP + security headers, gzip, immutable caching for hashed assets, lazy-loaded routes, Axios 15s timeout |
@@ -118,7 +159,7 @@ Full rules: [CLAUDE.md](CLAUDE.md) and [.claude/rules/](.claude/rules/).
 ## Phase status
 
 - [x] **Phase 0** – Setup and skeleton (Demo Wed Nov 4)
-- [ ] Phase 1 – Schema, seed, auth (Fri Nov 6)
+- [x] **Phase 1** – Schema, seed, auth (Demo Fri Nov 6)
 - [ ] Phase 2 – Time entries (Fri Nov 13)
 - [ ] Phase 3 – Weekly submit, approval, audit (Tue Nov 17)
 - [ ] Phase 4 – Period lock (Thu Nov 19)

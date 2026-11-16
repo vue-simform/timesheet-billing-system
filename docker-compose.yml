@@ -29,6 +29,8 @@ services:
       NODE_ENV: production
       PORT: 4000
       TRUST_PROXY: 1
+      # Demo environment only: creates the demo users on first start. Never enable in a real deployment.
+      SEED_DEMO_DATA: "true"
     # Browser traffic goes through the client's nginx; direct port is for local API testing only.
     ports:
       - "127.0.0.1:4000:4000"

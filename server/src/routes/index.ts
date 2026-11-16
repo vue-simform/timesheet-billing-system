@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { healthRouter } from './health.routes';
+import { authRouter } from './auth.routes';
 
 export const apiRouter = Router();
 
 apiRouter.use('/health', healthRouter);
-// Phase 1+: auth, projects, entries, submissions, locks, reports, audit
+apiRouter.use('/auth', authRouter);
+// Phase 2+: projects, entries, submissions, locks, reports, audit

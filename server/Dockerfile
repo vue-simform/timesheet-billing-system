@@ -22,4 +22,5 @@ USER node
 EXPOSE 4000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \
   CMD wget -qO- http://127.0.0.1:4000/api/health > /dev/null || exit 1
-CMD ["sh", "-c", "./node_modules/.bin/prisma migrate deploy && exec node dist/server.js"]
+# Seed is a no-op unless SEED_DEMO_DATA=true, and skips when users already exist.
+CMD ["sh", "-c", "./node_modules/.bin/prisma migrate deploy && node dist/scripts/seed.js && exec node dist/server.js"]
