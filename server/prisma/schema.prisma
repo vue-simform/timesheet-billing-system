@@ -106,6 +106,8 @@ model TimeEntry {
   task       Task              @relation(fields: [taskId, projectId], references: [id, projectId], onDelete: Restrict)
   submission WeeklySubmission? @relation(fields: [submissionId], references: [id], onDelete: SetNull)
 
+  // One entry per user, task and day: one grid cell. Duplicates get a 409.
+  @@unique([userId, taskId, workDate])
   @@index([userId, workDate])
   @@index([projectId, workDate])
   @@index([taskId])

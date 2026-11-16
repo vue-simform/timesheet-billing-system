@@ -114,12 +114,41 @@ The spec leaves these open. Each choice and its reason is recorded here; to be c
 | Edit after submit, before approval | Editing moves the week back to **DRAFT** and writes an audit event | Less friction than blocking, and the manager never approves stale data |
 | Edit after approval | Blocked (**409**) unless the manager rejects the week first | Approved = agreed with the manager |
 | Implausible hours | Warn above **12 h/day** or **60 h/week**; hard reject above 24 h/day | The spec says warn, don't block |
-| Timezone rule | `workDate` = date in the **project's home timezone**; client sends start time + its IANA timezone, server converts | One rule for billing, consistent month boundaries |
+| Timezone rule | `workDate` = date in the **project's home timezone**. The API accepts either `workDate` (the grid sends the project date) or `startedAt` (wall-clock, no offset) + `timezone` (client IANA zone), which the server converts | One rule for billing, consistent month boundaries |
+| One entry per cell | Unique `(userId, taskId, workDate)`; a duplicate returns **409** and the UI edits the existing entry | The weekly grid has exactly one cell per task per day |
+| Who logs to which project | A contributor can log only to projects run by **their own manager**; anything else returns 404 | Matches the approval chain; no separate assignment table needed |
+| Day total over 24 h | **Hard 400**. Saves for the same user+day are serialised with a Postgres advisory lock, so concurrent saves can't slip past the check | A 24 h cap per entry alone still allows 13 h + 13 h |
 | Rollups | **Computed on read** with SQL `GROUP BY` + indexes (stretch: materialized view for locked months) | Always correct, nothing to keep in sync |
 | Hours storage | `Decimal(5,2)`, 0.25 h increments | Avoids float rounding in invoices |
 | Week definition | Monday to Sunday, in the project timezone | Simple, documented |
 | Audit log | Append-only `AuditLog` (actor, action, entity, before/after JSON, timestamp), written in the same transaction as the change | Evidence for invoice disputes |
 | JWT storage | **`httpOnly; Secure; SameSite=Strict` cookie** set by the server at login and cleared at logout. Never localStorage. The client keeps only the user profile (from `/api/auth/me`) in Pinia | localStorage is readable by any XSS. An httpOnly cookie isn't, and SameSite=Strict plus an Origin check on writes blocks CSRF for this same-origin app (changed from the original plan for security) |
+
+### Time entry API (Phase 2)
+
+All routes need the auth cookie; `/entries` is contributor-only and always scoped to the caller.
+
+| Method | Route | Notes |
+|--------|-------|-------|
+| GET | `/api/projects` | Projects + tasks the caller may use (contributor: their manager's projects) |
+| GET | `/api/entries?from=YYYY-MM-DD&to=YYYY-MM-DD` | Range required, at most 93 days |
+| GET | `/api/entries/:id` | 404 if it isn't yours |
+| POST | `/api/entries` | `{ projectId, taskId, hours, billable, note?, workDate }` or `{ …, startedAt: "2026-11-18T06:00", timezone: "Asia/Kolkata" }`. Returns `201 { entry, warnings[] }` |
+| PATCH | `/api/entries/:id` | Any subset of the fields above (changing project requires `taskId`). Returns `{ entry, warnings[] }` |
+| DELETE | `/api/entries/:id` | 204 |
+
+Warnings (`DAY_OVER_12H`, `WEEK_OVER_60H`) never block a save. Rejections: hours outside (0, 24] or not in 0.25 steps, an impossible date (`2026-02-30`), unknown fields, a day total over 24 h → **400**; unknown or other-team project → **404**; task from another project → **400**; same task and day twice → **409**.
+
+### Demo 3 script (Fri Nov 13)
+
+1. Sign in as `asha@example.com` and open **My timesheet**. Press **‹ Prev** to reach the week of Oct 19 (seeded), then go to the current week and log a few days with **Add a row** and the cells.
+2. Log 13 h on one day: the yellow "Check your hours" banner appears and the day total turns amber.
+3. In Postman, `POST /api/auth/login` as Asha (Postman keeps the cookie), then `POST /api/entries` with:
+   - `"hours": -2` → 400 `hours: Hours must be more than 0`
+   - a random UUID as `projectId` → 404 `Project not found`
+   - `"workDate": "2026-02-30"` → 400 `workDate: Not a real calendar date`
+4. Copy one of Asha's entry IDs, log in as `dev@example.com`, and `GET /api/entries/<id>` → **404**.
+5. Optional (timezone question): `POST` with `"startedAt": "2026-11-18T06:00", "timezone": "Asia/Kolkata"` on Atlas (New York) → `workDate: "2026-11-17"`.
 
 ### Error contract
 
@@ -149,7 +178,8 @@ Full rules: [CLAUDE.md](CLAUDE.md) and [.claude/rules/](.claude/rules/).
 | Logging | Pino with `X-Request-Id` correlation; auth headers, cookies, passwords and tokens redacted; slow-query warnings (≥ `SLOW_QUERY_MS`) |
 | Config | All env vars Zod-validated at boot; `JWT_SECRET` ≥ 32 chars |
 | Auth | bcrypt cost 12, same 401 and timing for unknown email and wrong password, JWT pinned to HS256 with issuer/audience, token only read from the cookie, `Cache-Control: no-store` on all API responses, open-redirect-safe post-login redirect |
-| Database | Native `uuid` keys; CHECK constraints (hours 0–24 in 0.25 steps, Monday week starts, whole-month locks, lowercase emails); composite FK so an entry's task always belongs to its project; append-only `AuditLog` trigger; FK indexes |
+| Database | Native `uuid` keys; CHECK constraints (hours 0–24 in 0.25 steps, Monday week starts, whole-month locks, lowercase emails); composite FK so an entry's task always belongs to its project; append-only `AuditLog` trigger; FK indexes; one entry per user/task/day |
+| Entries | Ownership checked inside every query (404 for others' IDs); strict Zod (unknown fields rejected, so no `userId` injection); per-user/day advisory lock for the 24 h rule; bounded list ranges (≤ 93 days); day/week totals in one indexed SQL aggregate; client fetches only the visible week and cancels stale requests |
 | Process | Request/header/keep-alive timeouts, graceful shutdown with a drain deadline, crash on unhandled rejections |
 | Containers | Non-root server and nginx, multi-stage images with prod deps only, healthchecks, `no-new-privileges`, Postgres and API bound to 127.0.0.1 |
 | Client delivery | nginx CSP + security headers, gzip, immutable caching for hashed assets, lazy-loaded routes, Axios 15s timeout |
@@ -160,7 +190,7 @@ Full rules: [CLAUDE.md](CLAUDE.md) and [.claude/rules/](.claude/rules/).
 
 - [x] **Phase 0** – Setup and skeleton (Demo Wed Nov 4)
 - [x] **Phase 1** – Schema, seed, auth (Demo Fri Nov 6)
-- [ ] Phase 2 – Time entries (Fri Nov 13)
+- [x] **Phase 2** – Time entries (Demo Fri Nov 13)
 - [ ] Phase 3 – Weekly submit, approval, audit (Tue Nov 17)
 - [ ] Phase 4 – Period lock (Thu Nov 19)
 - [ ] Phase 5 – Rollups and budget report (Mon Nov 23)

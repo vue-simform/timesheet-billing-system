@@ -151,7 +151,16 @@ describe('requireRole', () => {
 
 // Plan §6 "No anonymous path": every protected route must 401 without a cookie. Extend this list each phase.
 describe('no anonymous access', () => {
-  const protectedRoutes: [method: 'get' | 'post' | 'patch' | 'delete', path: string][] = [['get', '/api/auth/me']];
+  const someId = '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b';
+  const protectedRoutes: [method: 'get' | 'post' | 'patch' | 'delete', path: string][] = [
+    ['get', '/api/auth/me'],
+    ['get', '/api/projects'],
+    ['get', '/api/entries?from=2026-10-19&to=2026-10-25'],
+    ['post', '/api/entries'],
+    ['get', `/api/entries/${someId}`],
+    ['patch', `/api/entries/${someId}`],
+    ['delete', `/api/entries/${someId}`],
+  ];
 
   it.each(protectedRoutes)('%s %s returns 401 without a token', async (method, path) => {
     const res = await request(app)[method](path);
