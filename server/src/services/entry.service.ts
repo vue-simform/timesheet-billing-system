@@ -1,9 +1,11 @@
-import { Prisma, Role, type TimeEntry } from '@prisma/client';
+import { AuditAction, Prisma, Role, SubmissionStatus, type TimeEntry } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { HttpError } from '../utils/HttpError';
 import type { AuthUser } from '../utils/jwt';
 import { dateOnlyToDb, dbToDateOnly, weekBounds, workDateFromLocalStart } from '../utils/time';
 import type { CreateEntryInput, ListEntriesQuery, UpdateEntryInput } from '../validators/entry.validators';
+import { lockUserDays, lockUserWeeks } from './advisoryLocks';
+import * as auditService from './audit.service';
 import { projectScope } from './project.service';
 
 export const DAY_WARN_HOURS = 12;
@@ -64,22 +66,81 @@ function resolveWorkDate(input: { workDate?: string; startedAt?: string; timezon
   return undefined;
 }
 
-/**
- * Serialises all writes for one user+day, so two concurrent saves can't both pass the 24 h check.
- * Dates are locked in sorted order so a date-moving update can't deadlock with another request.
- */
-async function lockUserDays(tx: Tx, userId: string, dates: string[]) {
-  for (const date of [...new Set(dates)].sort()) {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}), hashtext(${date}))`;
-  }
+interface ReopenedWeek {
+  id: string;
+  weekStart: string;
+  submittedAt: Date | null;
 }
 
 /**
- * Phase 3 (approved week -> 409) and Phase 4 (locked period -> 423) plug in here.
- * Receives every date the write touches: the old date (edit/delete) and the new date (create/edit).
+ * Runs after lockUserDays, inside the write's transaction, with EVERY date the write touches
+ * (old and new). Rules per week (README "Design decisions"):
+ *  - APPROVED  -> 409, nothing changes (the manager must reject the week first)
+ *  - SUBMITTED -> moved back to DRAFT; the caller records the audit row once the write is known
+ *  - DRAFT / REJECTED / no submission -> editable as is
+ * Phase 4 adds the locked-period pre-check (423) here.
  */
-async function assertEditable(_tx: Tx, _userId: string, _dates: string[]) {
-  // Intentionally empty until Phase 3/4.
+async function assertEditable(tx: Tx, userId: string, dates: string[]): Promise<ReopenedWeek[]> {
+  const weeks = [...new Set(dates.map((d) => weekBounds(d).weekStart))].sort((a, b) => a.localeCompare(b));
+  // Same lock submit/approve/reject take, so a status change can't slip in between this check and the write.
+  await lockUserWeeks(tx, userId, weeks);
+
+  const submissions = await tx.weeklySubmission.findMany({
+    where: {
+      userId,
+      weekStart: { in: weeks.map(dateOnlyToDb) },
+      status: { in: [SubmissionStatus.SUBMITTED, SubmissionStatus.APPROVED] },
+    },
+    select: { id: true, weekStart: true, status: true, submittedAt: true },
+  });
+
+  const approved = submissions.find((s) => s.status === SubmissionStatus.APPROVED);
+  if (approved) {
+    throw HttpError.conflict(
+      `The week of ${dbToDateOnly(approved.weekStart)} is approved. Ask your manager to reject it before making changes.`,
+    );
+  }
+
+  if (submissions.length === 0) return [];
+  await tx.weeklySubmission.updateMany({
+    where: { id: { in: submissions.map((s) => s.id) }, status: SubmissionStatus.SUBMITTED },
+    data: { status: SubmissionStatus.DRAFT, submittedAt: null },
+  });
+  return submissions.map((s) => ({ id: s.id, weekStart: dbToDateOnly(s.weekStart), submittedAt: s.submittedAt }));
+}
+
+// JSON-safe copy of an entry for the audit log (evidence for invoice disputes).
+function snapshot(e: EntryRow): Prisma.InputJsonObject {
+  return {
+    id: e.id,
+    projectId: e.projectId,
+    taskId: e.taskId,
+    workDate: dbToDateOnly(e.workDate),
+    hours: Number(e.hours),
+    billable: e.billable,
+    note: e.note,
+  };
+}
+
+// One audit row per week that went SUBMITTED -> DRAFT, written in the same transaction as the entry change.
+async function logEditAfterSubmit(
+  tx: Tx,
+  actorId: string,
+  reopened: ReopenedWeek[],
+  before: EntryRow | null,
+  after: EntryRow | null,
+) {
+  await auditService.logMany(
+    tx,
+    reopened.map((week) => ({
+      actorId,
+      action: AuditAction.ENTRY_EDIT_AFTER_SUBMIT,
+      entityType: auditService.AuditEntity.WeeklySubmission,
+      entityId: week.id,
+      before: { status: SubmissionStatus.SUBMITTED, submittedAt: week.submittedAt?.toISOString() ?? null, entry: before && snapshot(before) },
+      after: { status: SubmissionStatus.DRAFT, entry: after && snapshot(after) },
+    })),
+  );
 }
 
 /**
@@ -145,7 +206,7 @@ export async function createEntry(user: AuthUser, input: CreateEntryInput) {
   try {
     return await prisma.$transaction(async (tx) => {
       await lockUserDays(tx, user.id, [workDate]);
-      await assertEditable(tx, user.id, [workDate]);
+      const reopened = await assertEditable(tx, user.id, [workDate]);
 
       const row = await tx.timeEntry.create({
         data: {
@@ -159,6 +220,7 @@ export async function createEntry(user: AuthUser, input: CreateEntryInput) {
         },
         select: entrySelect,
       });
+      await logEditAfterSubmit(tx, user.id, reopened, null, row);
       const warnings = await checkTotals(tx, user.id, workDate);
       return { entry: toDto(row), warnings };
     });
@@ -169,10 +231,7 @@ export async function createEntry(user: AuthUser, input: CreateEntryInput) {
 }
 
 export async function updateEntry(user: AuthUser, id: string, input: UpdateEntryInput) {
-  const existing = await prisma.timeEntry.findFirst({
-    where: { id, userId: user.id },
-    select: { projectId: true, taskId: true, workDate: true },
-  });
+  const existing = await prisma.timeEntry.findFirst({ where: { id, userId: user.id }, select: entrySelect });
   if (!existing) throw HttpError.notFound('Entry not found');
 
   const projectId = input.projectId ?? existing.projectId;
@@ -185,7 +244,7 @@ export async function updateEntry(user: AuthUser, id: string, input: UpdateEntry
   try {
     return await prisma.$transaction(async (tx) => {
       await lockUserDays(tx, user.id, [oldDate, newDate]);
-      await assertEditable(tx, user.id, [oldDate, newDate]);
+      const reopened = await assertEditable(tx, user.id, [oldDate, newDate]);
 
       // Ownership is re-checked inside the write itself; count 0 means it vanished meanwhile.
       const { count } = await tx.timeEntry.updateMany({
@@ -202,6 +261,7 @@ export async function updateEntry(user: AuthUser, id: string, input: UpdateEntry
       if (count === 0) throw HttpError.notFound('Entry not found');
 
       const row = await tx.timeEntry.findUniqueOrThrow({ where: { id }, select: entrySelect });
+      await logEditAfterSubmit(tx, user.id, reopened, existing, row);
       const warnings = await checkTotals(tx, user.id, newDate);
       return { entry: toDto(row), warnings };
     });
@@ -212,14 +272,15 @@ export async function updateEntry(user: AuthUser, id: string, input: UpdateEntry
 }
 
 export async function deleteEntry(user: AuthUser, id: string): Promise<void> {
-  const existing = await prisma.timeEntry.findFirst({ where: { id, userId: user.id }, select: { workDate: true } });
+  const existing = await prisma.timeEntry.findFirst({ where: { id, userId: user.id }, select: entrySelect });
   if (!existing) throw HttpError.notFound('Entry not found');
   const date = dbToDateOnly(existing.workDate);
 
   await prisma.$transaction(async (tx) => {
     await lockUserDays(tx, user.id, [date]);
-    await assertEditable(tx, user.id, [date]);
+    const reopened = await assertEditable(tx, user.id, [date]);
     const { count } = await tx.timeEntry.deleteMany({ where: { id, userId: user.id } });
     if (count === 0) throw HttpError.notFound('Entry not found');
+    await logEditAfterSubmit(tx, user.id, reopened, existing, null);
   });
 }

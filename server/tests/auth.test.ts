@@ -160,6 +160,12 @@ describe('no anonymous access', () => {
     ['get', `/api/entries/${someId}`],
     ['patch', `/api/entries/${someId}`],
     ['delete', `/api/entries/${someId}`],
+    ['get', '/api/submissions/week?weekStart=2026-10-19'],
+    ['post', '/api/submissions'],
+    ['get', '/api/submissions'],
+    ['get', `/api/submissions/${someId}`],
+    ['post', `/api/submissions/${someId}/approve`],
+    ['post', `/api/submissions/${someId}/reject`],
   ];
 
   it.each(protectedRoutes)('%s %s returns 401 without a token', async (method, path) => {
