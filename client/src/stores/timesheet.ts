@@ -2,21 +2,34 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import axios from 'axios';
 import * as entriesApi from '@/api/entries.api';
+import * as submissionsApi from '@/api/submissions.api';
 import type { Entry, EntryInput, EntryWarning } from '@/types/entries';
+import type { WeekSubmission } from '@/types/submissions';
 import { addDays, weekDays } from '@/utils/dates';
 import { apiErrorMessage } from '@/utils/apiError';
+
+const REOPENED_NOTICE = 'You changed a submitted week, so it is back to draft. Submit it again when you are done.';
 
 export const useTimesheetStore = defineStore('timesheet', () => {
   const weekStart = ref<string | null>(null);
   const entries = ref<Entry[]>([]);
+  const submission = ref<WeekSubmission | null>(null);
   const loading = ref(false);
+  const submitting = ref(false);
   const error = ref<string | null>(null);
+  const notice = ref<string | null>(null);
   const warnings = ref<EntryWarning[]>([]);
   let inflight: AbortController | null = null;
 
   const days = computed(() => (weekStart.value ? weekDays(weekStart.value) : []));
+  const status = computed(() => submission.value?.status ?? 'DRAFT');
+  // UX only: the server returns 409 for any change to an approved week.
+  const readOnly = computed(() => status.value === 'APPROVED');
+  const canSubmit = computed(
+    () => !loading.value && !submitting.value && entries.value.length > 0 && (status.value === 'DRAFT' || status.value === 'REJECTED'),
+  );
 
-  // Only the visible week is fetched. A newer request cancels the older one (fast week navigation).
+  // Only the visible week is fetched (entries + its status, in parallel). A newer request cancels the older one.
   async function loadWeek(monday: string) {
     inflight?.abort();
     const controller = new AbortController();
@@ -25,12 +38,19 @@ export const useTimesheetStore = defineStore('timesheet', () => {
     weekStart.value = monday;
     loading.value = true;
     error.value = null;
+    notice.value = null;
     warnings.value = [];
     try {
-      entries.value = await entriesApi.fetchEntries(monday, addDays(monday, 6), controller.signal);
+      const [list, week] = await Promise.all([
+        entriesApi.fetchEntries(monday, addDays(monday, 6), controller.signal),
+        submissionsApi.fetchMyWeek(monday, controller.signal),
+      ]);
+      entries.value = list;
+      submission.value = week;
     } catch (err) {
       if (axios.isCancel(err)) return;
       entries.value = [];
+      submission.value = null;
       error.value = apiErrorMessage(err);
     } finally {
       if (inflight === controller) {
@@ -40,8 +60,27 @@ export const useTimesheetStore = defineStore('timesheet', () => {
     }
   }
 
+  // Re-read only the status, e.g. after a 409 tells us the manager approved the week meanwhile.
+  async function refreshStatus() {
+    const monday = weekStart.value;
+    if (!monday) return;
+    try {
+      const week = await submissionsApi.fetchMyWeek(monday);
+      if (weekStart.value === monday) submission.value = week;
+    } catch {
+      // The next week load will retry; the original error is already shown.
+    }
+  }
+
   function inVisibleWeek(date: string) {
     return days.value.includes(date);
+  }
+
+  // Mirrors the server rule: any change to a SUBMITTED week moves it back to DRAFT.
+  function markChanged() {
+    if (submission.value?.status !== 'SUBMITTED') return;
+    submission.value = { ...submission.value, status: 'DRAFT', submittedAt: null };
+    notice.value = REOPENED_NOTICE;
   }
 
   // Server response is the source of truth; patch local state instead of refetching the week.
@@ -50,26 +89,75 @@ export const useTimesheetStore = defineStore('timesheet', () => {
     entries.value = inVisibleWeek(entry.workDate) ? [...others, entry] : others;
   }
 
+  async function guarded<T>(action: () => Promise<T>): Promise<T> {
+    try {
+      return await action();
+    } catch (err) {
+      if (axios.isAxiosError(err) && err.response?.status === 409) void refreshStatus();
+      throw err;
+    }
+  }
+
   async function save(input: EntryInput, existingId?: string) {
-    const result = existingId ? await entriesApi.updateEntry(existingId, input) : await entriesApi.createEntry(input);
+    const result = await guarded(() =>
+      existingId ? entriesApi.updateEntry(existingId, input) : entriesApi.createEntry(input),
+    );
     upsertLocal(result.entry);
     warnings.value = result.warnings;
+    markChanged();
     return result;
   }
 
   async function remove(id: string) {
-    await entriesApi.deleteEntry(id);
+    await guarded(() => entriesApi.deleteEntry(id));
     entries.value = entries.value.filter((e) => e.id !== id);
     warnings.value = [];
+    markChanged();
+  }
+
+  async function submitWeek() {
+    const monday = weekStart.value;
+    if (!monday || !canSubmit.value) return;
+    submitting.value = true;
+    try {
+      const week = await guarded(() => submissionsApi.submitWeek(monday));
+      // Ignore a late response if the user already moved to another week.
+      if (weekStart.value === monday) {
+        submission.value = week;
+        notice.value = null;
+      }
+    } finally {
+      submitting.value = false;
+    }
   }
 
   function reset() {
     inflight?.abort();
     weekStart.value = null;
     entries.value = [];
+    submission.value = null;
     warnings.value = [];
     error.value = null;
+    notice.value = null;
   }
 
-  return { weekStart, entries, loading, error, warnings, days, loadWeek, save, remove, reset };
+  return {
+    weekStart,
+    entries,
+    submission,
+    status,
+    readOnly,
+    canSubmit,
+    loading,
+    submitting,
+    error,
+    notice,
+    warnings,
+    days,
+    loadWeek,
+    save,
+    remove,
+    submitWeek,
+    reset,
+  };
 });

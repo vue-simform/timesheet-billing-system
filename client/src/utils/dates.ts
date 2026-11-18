@@ -42,6 +42,16 @@ export function formatWeek(monday: string): string {
   return `${rangeLabel.format(parse(monday))} – ${rangeLabel.format(parse(addDays(monday, 6)))}`;
 }
 
+// A server timestamp (ISO with offset) shown in the viewer's profile timezone.
+export function formatDateTime(iso: string, timeZone: string): string {
+  return new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(new Date(iso));
+}
+
+// Hours with at most 2 decimals and no trailing zeros: 8, 7.5, 1.25.
+export function formatHours(h: number): string {
+  return Number.isInteger(h) ? String(h) : h.toFixed(2).replace(/0$/, '');
+}
+
 export function isValidDate(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && format(parse(value)) === value;
 }

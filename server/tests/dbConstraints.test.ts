@@ -1,3 +1,4 @@
+import type { SubmissionStatus } from '@prisma/client';
 import { prisma } from '../src/lib/prisma';
 
 // The database itself rejects invalid data, even when the API is bypassed.
@@ -29,6 +30,20 @@ describe('database constraints', () => {
     await expect(
       prisma.weeklySubmission.create({ data: { userId: e.userId, weekStart: new Date('2026-10-20') } }),
     ).rejects.toThrow(/weekStart_monday_check/);
+  });
+
+  it.each<[string, { status: SubmissionStatus; submittedAt?: Date; decidedAt?: Date; reason?: string; decided?: boolean }]>([
+    ['SUBMITTED without submittedAt', { status: 'SUBMITTED' }],
+    ['APPROVED without a decider', { status: 'APPROVED', submittedAt: new Date() }],
+    ['REJECTED without a reason', { status: 'REJECTED', submittedAt: new Date(), decidedAt: new Date(), decided: true }],
+    ['DRAFT that carries a reason', { status: 'DRAFT', reason: 'stale' }],
+  ])('rejects a weekly submission in an impossible state: %s', async (_label, { decided, ...state }) => {
+    const e = await anyEntry();
+    await expect(
+      prisma.weeklySubmission.create({
+        data: { userId: e.userId, weekStart: new Date('2026-09-07'), ...state, decidedById: decided ? e.userId : null },
+      }),
+    ).rejects.toThrow(/WeeklySubmission_status_fields_check/);
   });
 
   it('rejects a lock that is not exactly one calendar month', async () => {

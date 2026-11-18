@@ -32,6 +32,7 @@ All demo accounts use the password **`Demo@Pass2026`** (local demo data only).
 | `manager.b@example.com` | Manager (team B) | – | Approvals |
 | `asha@example.com`, `ben@example.com`, `chloe@example.com` | Contributor | manager.a | My timesheet |
 | `dev@example.com`, `elena@example.com`, `farid@example.com` | Contributor | manager.b | My timesheet |
+| `gita@example.com` | Contributor (no seeded hours) | manager.a | My timesheet (empty) |
 
 Seeded projects (3 tasks each), entries Mon Oct 19 – Fri Oct 30, 2026 (8 h per contributor per weekday):
 
@@ -122,6 +123,11 @@ The spec leaves these open. Each choice and its reason is recorded here; to be c
 | Hours storage | `Decimal(5,2)`, 0.25 h increments | Avoids float rounding in invoices |
 | Week definition | Monday to Sunday, in the project timezone | Simple, documented |
 | Audit log | Append-only `AuditLog` (actor, action, entity, before/after JSON, timestamp), written in the same transaction as the change | Evidence for invoice disputes |
+| What a "week" contains | The user's entries whose `workDate` falls Mon–Sun (dates are already in each project's timezone). Membership is derived from `(userId, workDate)`; `TimeEntry.submissionId` is **not** maintained | Submitting never writes to `TimeEntry`, so it can't collide with the Phase 4 lock trigger on weeks that straddle a locked month |
+| Reopening an approved week | The manager **rejects** it (reason required); `APPROVED → REJECTED` | One action covers "send back" and "reopen", and it's audited with the reason |
+| Rejected week | Stays `REJECTED` while the contributor edits (the reason stays visible); resubmitting clears the reason (history stays in the audit log) | The contributor sees why until they act on it |
+| Empty week | Submitting a week with no entries → **400** | Nothing to approve |
+| Submit/edit races | Entry writes and submit/approve/reject take the same per-user-week advisory lock | An edit can never land "between" a submit/approve and its status check |
 | JWT storage | **`httpOnly; Secure; SameSite=Strict` cookie** set by the server at login and cleared at logout. Never localStorage. The client keeps only the user profile (from `/api/auth/me`) in Pinia | localStorage is readable by any XSS. An httpOnly cookie isn't, and SameSite=Strict plus an Origin check on writes blocks CSRF for this same-origin app (changed from the original plan for security) |
 
 ### Time entry API (Phase 2)
@@ -149,6 +155,35 @@ Warnings (`DAY_OVER_12H`, `WEEK_OVER_60H`) never block a save. Rejections: hours
    - `"workDate": "2026-02-30"` → 400 `workDate: Not a real calendar date`
 4. Copy one of Asha's entry IDs, log in as `dev@example.com`, and `GET /api/entries/<id>` → **404**.
 5. Optional (timezone question): `POST` with `"startedAt": "2026-11-18T06:00", "timezone": "Asia/Kolkata"` on Atlas (New York) → `workDate: "2026-11-17"`.
+
+### Weekly submit & approval API (Phase 3)
+
+```
+(none|DRAFT|REJECTED) --submit--> SUBMITTED --approve--> APPROVED
+SUBMITTED | APPROVED --reject(reason)--> REJECTED --submit--> SUBMITTED
+SUBMITTED --any entry create/edit/delete--> DRAFT   (audited as ENTRY_EDIT_AFTER_SUBMIT)
+APPROVED  --any entry create/edit/delete--> 409     (nothing changes)
+```
+
+| Method | Route | Who | Notes |
+|--------|-------|-----|-------|
+| GET | `/api/submissions/week?weekStart=YYYY-MM-DD` | Contributor | Status of my week; a never-submitted week is `{ id: null, status: "DRAFT" }` |
+| POST | `/api/submissions` | Contributor | `{ weekStart }` (must be a Monday). 400 if the week has no hours, 409 if already submitted/approved |
+| GET | `/api/submissions?status=SUBMITTED&limit=50` | Manager | Direct reports' weeks with `totalHours`/`billableHours` (one SQL aggregate). `status`: SUBMITTED (default) / APPROVED / REJECTED; `limit` ≤ 100 |
+| GET | `/api/submissions/:id` | Owner or owner's manager | `{ submission, entries[], audit[] }`; anyone else gets 404 |
+| POST | `/api/submissions/:id/approve` | Manager | Only from SUBMITTED (else 409). Another team's manager → 403 |
+| POST | `/api/submissions/:id/reject` | Manager | `{ reason }` (3–500 chars). From SUBMITTED or APPROVED (else 409) |
+
+Every transition writes an `AuditLog` row in the same transaction. `ENTRY_EDIT_AFTER_SUBMIT` rows store the entry before and after the change. A CHECK constraint makes impossible states (e.g. APPROVED without a decider, REJECTED without a reason) fail in the database too.
+
+### Demo 4 script (Tue Nov 17)
+
+1. Sign in as `gita@example.com`, log a few hours this week, press **Submit week**. The badge turns *Submitted*.
+2. Edit one cell: the week goes back to *Draft* with a notice. Submit again.
+3. Sign in as `manager.a@example.com` → **Approvals** shows Gita's week with totals. **Review** shows the grid and the history (Submitted → Edited after submit → Submitted). Approve it.
+4. Back as Gita: the week is *Approved* and read-only. In Postman, `PATCH /api/entries/<id>` → **409**.
+5. As `manager.b@example.com`, `POST /api/submissions/<id>/approve` → **403**; `GET /api/submissions/<id>` → **404**.
+6. As manager A, **Reopen (reject)…** with a reason. Gita sees the reason, fixes the entry, and presses **Resubmit week**.
 
 ### Error contract
 
@@ -179,6 +214,7 @@ Full rules: [CLAUDE.md](CLAUDE.md) and [.claude/rules/](.claude/rules/).
 | Config | All env vars Zod-validated at boot; `JWT_SECRET` ≥ 32 chars |
 | Auth | bcrypt cost 12, same 401 and timing for unknown email and wrong password, JWT pinned to HS256 with issuer/audience, token only read from the cookie, `Cache-Control: no-store` on all API responses, open-redirect-safe post-login redirect |
 | Database | Native `uuid` keys; CHECK constraints (hours 0–24 in 0.25 steps, Monday week starts, whole-month locks, lowercase emails); composite FK so an entry's task always belongs to its project; append-only `AuditLog` trigger; FK indexes; one entry per user/task/day |
+| Submissions | Manager actions check `managerId` (403), reads scoped in the query (404); per-user-week advisory lock shared with entry writes; status re-read under the lock; state CHECK constraint; audit row in the same transaction; team list is one bounded aggregate query |
 | Entries | Ownership checked inside every query (404 for others' IDs); strict Zod (unknown fields rejected, so no `userId` injection); per-user/day advisory lock for the 24 h rule; bounded list ranges (≤ 93 days); day/week totals in one indexed SQL aggregate; client fetches only the visible week and cancels stale requests |
 | Process | Request/header/keep-alive timeouts, graceful shutdown with a drain deadline, crash on unhandled rejections |
 | Containers | Non-root server and nginx, multi-stage images with prod deps only, healthchecks, `no-new-privileges`, Postgres and API bound to 127.0.0.1 |
@@ -191,7 +227,7 @@ Full rules: [CLAUDE.md](CLAUDE.md) and [.claude/rules/](.claude/rules/).
 - [x] **Phase 0** – Setup and skeleton (Demo Wed Nov 4)
 - [x] **Phase 1** – Schema, seed, auth (Demo Fri Nov 6)
 - [x] **Phase 2** – Time entries (Demo Fri Nov 13)
-- [ ] Phase 3 – Weekly submit, approval, audit (Tue Nov 17)
+- [x] **Phase 3** – Weekly submit, approval, audit (Demo Tue Nov 17)
 - [ ] Phase 4 – Period lock (Thu Nov 19)
 - [ ] Phase 5 – Rollups and budget report (Mon Nov 23)
 - [ ] Phase 6 – Hardening, tests, docs (Final: Wed Nov 25)

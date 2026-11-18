@@ -6,8 +6,9 @@ import { useAuthStore } from '@/stores/auth';
 import { useProjectsStore } from '@/stores/projects';
 import { useTimesheetStore } from '@/stores/timesheet';
 import type { Entry } from '@/types/entries';
+import { STATUS_LABELS } from '@/types/submissions';
 import { apiErrorMessage } from '@/utils/apiError';
-import { addDays, formatDay, formatWeek, isValidDate, mondayOf, todayIn } from '@/utils/dates';
+import { addDays, formatDateTime, formatDay, formatHours as fmt, formatWeek, isValidDate, mondayOf, todayIn } from '@/utils/dates';
 
 interface Row {
   key: string;
@@ -21,8 +22,10 @@ const timesheet = useTimesheetStore();
 const route = useRoute();
 const router = useRouter();
 
-const today = computed(() => todayIn(auth.user?.timezone ?? 'UTC'));
+const userTz = computed(() => auth.user?.timezone ?? 'UTC');
+const today = computed(() => todayIn(userTz.value));
 const projectsError = ref<string | null>(null);
+const submitError = ref<string | null>(null);
 const extraRows = ref<Row[]>([]);
 const newRow = ref('');
 const dialogTarget = ref<DialogTarget | null>(null);
@@ -77,8 +80,13 @@ function rowTotal(r: Row) {
   return [...(cells.value.get(r.key)?.values() ?? [])].reduce((sum, e) => sum + e.hours, 0);
 }
 
-function fmt(h: number) {
-  return Number.isInteger(h) ? String(h) : h.toFixed(2).replace(/0$/, '');
+async function onSubmitWeek() {
+  submitError.value = null;
+  try {
+    await timesheet.submitWeek();
+  } catch (err) {
+    submitError.value = apiErrorMessage(err);
+  }
 }
 
 function goToWeek(monday: string) {
@@ -86,6 +94,7 @@ function goToWeek(monday: string) {
 }
 
 function openCell(r: Row, date: string) {
+  if (timesheet.readOnly) return;
   const entry = cells.value.get(r.key)?.get(date) ?? null;
   dialogTarget.value = { entry, projectId: r.projectId, taskId: r.taskId, workDate: date };
 }
@@ -99,6 +108,7 @@ function addRow() {
 
 watch(weekStart, (monday) => {
   extraRows.value = [];
+  submitError.value = null;
   void timesheet.loadWeek(monday);
 });
 
@@ -116,7 +126,12 @@ onMounted(async () => {
   <section class="card">
     <header class="sheet-header">
       <div>
-        <h1>My timesheet</h1>
+        <h1>
+          My timesheet
+          <span v-if="timesheet.submission" class="status-badge" :data-status="timesheet.status">
+            {{ STATUS_LABELS[timesheet.status] }}
+          </span>
+        </h1>
         <p class="muted">Week of {{ formatWeek(weekStart) }}</p>
       </div>
       <nav class="week-nav" aria-label="Week navigation">
@@ -125,6 +140,28 @@ onMounted(async () => {
         <button type="button" aria-label="Next week" @click="goToWeek(addDays(weekStart, 7))">Next ›</button>
       </nav>
     </header>
+
+    <template v-if="timesheet.submission && !timesheet.loading">
+      <div v-if="timesheet.status === 'REJECTED'" class="banner rejected" role="status">
+        <strong>Sent back by {{ timesheet.submission.decidedBy?.name ?? 'your manager' }}:</strong>
+        <span class="reason">“{{ timesheet.submission.reason }}”</span>
+        <span>Fix your entries and submit again.</span>
+      </div>
+      <div v-else-if="timesheet.status === 'SUBMITTED'" class="banner info" role="status">
+        Submitted<template v-if="timesheet.submission.submittedAt">
+          {{ formatDateTime(timesheet.submission.submittedAt, userTz) }}</template
+        >, waiting for approval. Changing an entry moves the week back to draft.
+      </div>
+      <div v-else-if="timesheet.status === 'APPROVED'" class="banner approved" role="status">
+        Approved by {{ timesheet.submission.decidedBy?.name ?? 'your manager'
+        }}<template v-if="timesheet.submission.decidedAt"> on {{ formatDateTime(timesheet.submission.decidedAt, userTz) }}</template>.
+        This week is read-only; ask your manager to reopen it if something needs to change.
+      </div>
+    </template>
+    <div v-if="timesheet.notice" class="banner info" role="status">
+      <span>{{ timesheet.notice }}</span>
+      <button type="button" class="link" @click="timesheet.notice = null">Dismiss</button>
+    </div>
 
     <div v-if="timesheet.warnings.length" class="banner warn" role="status">
       <strong>Check your hours:</strong>
@@ -157,9 +194,10 @@ onMounted(async () => {
                 class="cell"
                 :class="{ filled: cells.get(r.key)?.has(d), nonbillable: cells.get(r.key)?.get(d)?.billable === false }"
                 :aria-label="`${label(r)} on ${formatDay(d)}`"
+                :disabled="timesheet.readOnly"
                 @click="openCell(r, d)"
               >
-                {{ cells.get(r.key)?.has(d) ? fmt(cells.get(r.key)!.get(d)!.hours) : '+' }}
+                {{ cells.get(r.key)?.has(d) ? fmt(cells.get(r.key)!.get(d)!.hours) : timesheet.readOnly ? '' : '+' }}
               </button>
             </td>
             <td class="total">{{ fmt(rowTotal(r)) }}</td>
@@ -179,7 +217,7 @@ onMounted(async () => {
     </div>
 
     <footer class="sheet-footer">
-      <form class="add-row" @submit.prevent="addRow">
+      <form v-if="!timesheet.readOnly" class="add-row" @submit.prevent="addRow">
         <label class="sr-only" for="add-row">Add a project and task row</label>
         <select id="add-row" v-model="newRow">
           <option value="" disabled>Add a row…</option>
@@ -189,8 +227,21 @@ onMounted(async () => {
         </select>
         <button type="submit" :disabled="!newRow">Add</button>
       </form>
-      <p class="muted">{{ fmt(weekTotal) }} h this week · {{ fmt(billableTotal) }} h billable</p>
+      <div class="submit-area">
+        <p class="muted">{{ fmt(weekTotal) }} h this week · {{ fmt(billableTotal) }} h billable</p>
+        <button
+          v-if="timesheet.status === 'DRAFT' || timesheet.status === 'REJECTED'"
+          type="button"
+          class="primary"
+          :disabled="!timesheet.canSubmit"
+          :title="timesheet.entries.length === 0 ? 'Log some hours before submitting' : undefined"
+          @click="onSubmitWeek"
+        >
+          {{ timesheet.submitting ? 'Submitting…' : timesheet.status === 'REJECTED' ? 'Resubmit week' : 'Submit week' }}
+        </button>
+      </div>
     </footer>
+    <p v-if="submitError" class="form-error submit-error" role="alert">{{ submitError }}</p>
   </section>
 
   <EntryDialog :target="dialogTarget" @close="dialogTarget = null" />
@@ -233,6 +284,62 @@ h1 {
 .warn {
   background: #fef3c7;
   color: #92400e;
+}
+.info {
+  background: #eff6ff;
+  color: #1e40af;
+}
+.approved {
+  background: #dcfce7;
+  color: #166534;
+}
+.rejected {
+  background: #fee2e2;
+  color: #991b1b;
+}
+.reason {
+  font-style: italic;
+}
+h1 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.status-badge {
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: #f3f4f6;
+  color: var(--muted);
+}
+.status-badge[data-status='SUBMITTED'] {
+  background: #dbeafe;
+  color: #1e40af;
+}
+.status-badge[data-status='APPROVED'] {
+  background: #dcfce7;
+  color: #166534;
+}
+.status-badge[data-status='REJECTED'] {
+  background: #fee2e2;
+  color: #991b1b;
+}
+.submit-area {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+.submit-area p {
+  margin: 0;
+}
+.submit-error {
+  margin-top: 12px;
+}
+.cell:disabled {
+  cursor: default;
+  opacity: 1;
 }
 button.link {
   border: none;

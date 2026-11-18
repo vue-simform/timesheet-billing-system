@@ -1,5 +1,5 @@
 // Raw-SQL extras that Prisma can't model live in the migrations:
-//   - CHECK constraints (hours range/step, Monday weekStart, lowercase email, ...)
+//   - CHECK constraints (hours range/step, Monday weekStart, lowercase email, submission status <-> fields, ...)
 //   - partial unique index: one active lock per month
 //   - AuditLog append-only trigger
 //   - Phase 4: enforce_period_lock trigger on TimeEntry

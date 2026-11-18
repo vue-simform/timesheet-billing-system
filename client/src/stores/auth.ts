@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import * as authApi from '@/api/auth.api';
 import type { User } from '@/types/auth';
+import { useApprovalsStore } from './approvals';
 import { useProjectsStore } from './projects';
 import { useTimesheetStore } from './timesheet';
 
@@ -44,6 +45,7 @@ export const useAuthStore = defineStore('auth', () => {
     sessionCheck = Promise.resolve();
     useProjectsStore().reset();
     useTimesheetStore().reset();
+    useApprovalsStore().reset();
   }
 
   return { user, isAuthenticated, ensureSession, login, logout, clear };

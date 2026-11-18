@@ -1,6 +1,7 @@
 /**
- * Demo data: 1 finance, 2 managers, 6 contributors (3 per manager), 4 projects in
- * different timezones with 3 tasks each, and two full weeks of entries (Oct 19–30, 2026).
+ * Demo data: 1 finance, 2 managers, 7 contributors (4 under manager A, 3 under manager B),
+ * 4 projects in different timezones with 3 tasks each, and two full weeks of entries (Oct 19–30, 2026).
+ * gita@example.com has no seeded entries: a clean login for trying data entry from scratch.
  *
  * Deterministic on purpose (fixed dates, fixed hours) so tests can assert exact totals.
  * Every contributor logs 8 h per weekday: 5 h on their team's first project, 3 h on the second.
@@ -19,7 +20,8 @@ const SEED_WEEKDAYS = 10; // two Mon–Fri weeks
 
 interface TeamSpec {
   manager: { email: string; name: string; timezone: string };
-  contributors: { email: string; name: string; timezone: string }[];
+  // seedEntries: false creates a login with an empty timesheet (no seeded hours).
+  contributors: { email: string; name: string; timezone: string; seedEntries?: boolean }[];
   projects: { name: string; timezone: string; budgetHours: number; tasks: string[] }[];
 }
 
@@ -32,6 +34,7 @@ const TEAMS: TeamSpec[] = [
       { email: 'asha@example.com', name: 'Asha Rao', timezone: 'Asia/Kolkata' },
       { email: 'ben@example.com', name: 'Ben Carter', timezone: 'America/New_York' },
       { email: 'chloe@example.com', name: 'Chloe Martin', timezone: 'Europe/London' },
+      { email: 'gita@example.com', name: 'Gita Nair', timezone: 'Asia/Kolkata', seedEntries: false },
     ],
     projects: [
       { name: 'Atlas Billing Portal', timezone: 'America/New_York', budgetHours: 400, tasks: ['Development', 'Code Review', 'Meetings'] },
@@ -93,10 +96,11 @@ export async function seedDemoData(db: PrismaClient): Promise<{ skipped: boolean
         );
       }
 
-      for (const c of team.contributors) {
+      for (const { seedEntries = true, ...c } of team.contributors) {
         const user = await tx.user.create({
           data: { ...c, role: Role.CONTRIBUTOR, managerId: manager.id, passwordHash },
         });
+        if (!seedEntries) continue;
 
         const [primary, secondary] = projects;
         const taskId = (project: (typeof projects)[number], name: string) =>
