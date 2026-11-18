@@ -1,13 +1,36 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import AppIcon, { type IconName } from '@/components/AppIcon.vue';
+import StatusBadge from '@/components/StatusBadge.vue';
+import UserAvatar from '@/components/UserAvatar.vue';
 import { useApprovalsStore } from '@/stores/approvals';
 import { useAuthStore } from '@/stores/auth';
-import { AUDIT_LABELS, STATUS_LABELS, type AuditEvent, type SubmissionDetail } from '@/types/submissions';
+import { AUDIT_LABELS, type AuditAction, type AuditEvent, type SubmissionDetail } from '@/types/submissions';
 import { apiErrorMessage } from '@/utils/apiError';
-import { formatDateTime, formatDay, formatHours as fmt, formatWeek, weekDays } from '@/utils/dates';
+import {
+  formatDateTime,
+  formatDay,
+  formatDayMonth,
+  formatHours as fmt,
+  formatWeek,
+  formatWeekday,
+  isWeekend,
+  weekDays,
+} from '@/utils/dates';
+import { colorFor } from '@/utils/identity';
 
 const REASON_MIN = 3;
 const REASON_MAX = 500;
+const DAY_WARN_HOURS = 12;
+
+const AUDIT_ICONS: Record<AuditAction, IconName> = {
+  SUBMIT: 'send',
+  APPROVE: 'check',
+  REJECT: 'undo',
+  LOCK: 'lock',
+  UNLOCK: 'lock',
+  ENTRY_EDIT_AFTER_SUBMIT: 'pencil',
+};
 
 const props = defineProps<{ detail: SubmissionDetail }>();
 const emit = defineEmits<{ close: [] }>();
@@ -25,10 +48,8 @@ const sub = computed(() => props.detail.submission);
 const days = computed(() => weekDays(sub.value.weekStart));
 const canApprove = computed(() => sub.value.status === 'SUBMITTED');
 const canReject = computed(() => sub.value.status === 'SUBMITTED' || sub.value.status === 'APPROVED');
-const reasonValid = computed(() => {
-  const r = reason.value.trim();
-  return r.length >= REASON_MIN && r.length <= REASON_MAX;
-});
+const reasonLength = computed(() => reason.value.trim().length);
+const reasonValid = computed(() => reasonLength.value >= REASON_MIN && reasonLength.value <= REASON_MAX);
 
 // Reset the form whenever a different week is opened.
 watch(
@@ -42,6 +63,7 @@ watch(
 
 interface GridRow {
   key: string;
+  projectId: string;
   project: string;
   task: string;
   cells: Map<string, { hours: number; billable: boolean; note: string | null }>;
@@ -56,7 +78,7 @@ const grid = computed(() => {
     const key = `${e.project.id}:${e.task.id}`;
     let row = rows.get(key);
     if (!row) {
-      row = { key, project: e.project.name, task: e.task.name, cells: new Map(), total: 0 };
+      row = { key, projectId: e.project.id, project: e.project.name, task: e.task.name, cells: new Map(), total: 0 };
       rows.set(key, row);
     }
     row.cells.set(e.workDate, { hours: e.hours, billable: e.billable, note: e.note });
@@ -66,7 +88,8 @@ const grid = computed(() => {
   const sorted = [...rows.values()].sort((a, b) => `${a.project} ${a.task}`.localeCompare(`${b.project} ${b.task}`));
   const total = sorted.reduce((s, r) => s + r.total, 0);
   const billable = props.detail.entries.filter((e) => e.billable).reduce((s, e) => s + e.hours, 0);
-  return { rows: sorted, dayTotals, total, billable };
+  const longDays = [...dayTotals.values()].filter((h) => h > DAY_WARN_HOURS).length;
+  return { rows: sorted, dayTotals, total, billable, longDays };
 });
 
 type EntrySnap = { hours?: number; workDate?: string };
@@ -121,239 +144,450 @@ const onReject = () => {
 <template>
   <section class="card review" aria-labelledby="review-title">
     <header class="review-header">
-      <div>
-        <h2 id="review-title">
-          {{ sub.user.name }}
-          <span class="status-badge" :data-status="sub.status">{{ STATUS_LABELS[sub.status] }}</span>
-        </h2>
-        <p class="muted">Week of {{ formatWeek(sub.weekStart) }}</p>
+      <div class="who">
+        <UserAvatar :id="sub.user.id" :name="sub.user.name" />
+        <div>
+          <h2 id="review-title">
+            {{ sub.user.name }}
+            <StatusBadge :status="sub.status" />
+          </h2>
+          <p class="muted">Week of {{ formatWeek(sub.weekStart) }}</p>
+        </div>
       </div>
-      <button type="button" aria-label="Close review" @click="emit('close')">Close</button>
+      <button type="button" class="ghost icon-only" title="Close review" @click="emit('close')">
+        <AppIcon name="x" />
+        <span class="sr-only">Close review</span>
+      </button>
     </header>
 
-    <p v-if="sub.status === 'REJECTED' && sub.reason" class="banner rejected">
-      Sent back by {{ sub.decidedBy?.name }}: <em>“{{ sub.reason }}”</em>
-    </p>
-    <p v-if="sub.status === 'DRAFT'" class="banner info">
-      The contributor changed this week after submitting it. It will be back here when they resubmit.
-    </p>
+    <div class="review-body">
+      <dl class="totals">
+        <div>
+          <dt>Total</dt>
+          <dd class="num">{{ fmt(grid.total) }} h</dd>
+        </div>
+        <div>
+          <dt>Billable</dt>
+          <dd class="num">{{ fmt(grid.billable) }} h</dd>
+        </div>
+        <div>
+          <dt>Non-billable</dt>
+          <dd class="num">{{ fmt(grid.total - grid.billable) }} h</dd>
+        </div>
+        <div>
+          <dt>Days over {{ DAY_WARN_HOURS }} h</dt>
+          <dd class="num" :class="{ warn: grid.longDays > 0 }">{{ grid.longDays }}</dd>
+        </div>
+      </dl>
 
-    <div class="grid-wrap">
-      <table class="grid">
-        <thead>
-          <tr>
-            <th scope="col" class="task-col">Project / task</th>
-            <th v-for="d in days" :key="d" scope="col">{{ formatDay(d) }}</th>
-            <th scope="col">Total</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="r in grid.rows" :key="r.key">
-            <th scope="row" class="task-col">
-              <span class="project-name">{{ r.project }}</span>
-              <span class="muted">{{ r.task }}</span>
-            </th>
-            <td
-              v-for="d in days"
-              :key="d"
-              :class="{ nonbillable: r.cells.get(d)?.billable === false }"
-              :title="r.cells.get(d)?.note ?? undefined"
-            >
-              {{ r.cells.has(d) ? fmt(r.cells.get(d)!.hours) : '' }}
-            </td>
-            <td class="total">{{ fmt(r.total) }}</td>
-          </tr>
-          <tr v-if="grid.rows.length === 0">
-            <td :colspan="9" class="empty">No hours logged this week.</td>
-          </tr>
-        </tbody>
-        <tfoot>
-          <tr>
-            <th scope="row" class="task-col">Day total</th>
-            <td v-for="d in days" :key="d" :class="{ over: (grid.dayTotals.get(d) ?? 0) > 12 }">
-              {{ fmt(grid.dayTotals.get(d) ?? 0) }}
-            </td>
-            <td class="total">{{ fmt(grid.total) }}</td>
-          </tr>
-        </tfoot>
-      </table>
-    </div>
-    <p class="muted summary">{{ fmt(grid.total) }} h total · {{ fmt(grid.billable) }} h billable · non-billable cells in italics</p>
-
-    <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-
-    <div v-if="canApprove || canReject" class="actions">
-      <button v-if="canApprove" type="button" class="primary" :disabled="busy" @click="onApprove">
-        {{ busy && !showReject ? 'Approving…' : 'Approve week' }}
-      </button>
-      <button v-if="canReject && !showReject" type="button" :disabled="busy" @click="showReject = true">
-        {{ sub.status === 'APPROVED' ? 'Reopen (reject)…' : 'Reject…' }}
-      </button>
-    </div>
-
-    <form v-if="showReject" class="reject-form" novalidate @submit.prevent="onReject">
-      <label class="field">
-        <span>Reason for the contributor</span>
-        <textarea v-model="reason" rows="2" :maxlength="REASON_MAX" required placeholder="What should they fix?" />
-      </label>
-      <div class="actions">
-        <button type="submit" class="danger" :disabled="busy || !reasonValid">{{ busy ? 'Rejecting…' : 'Reject week' }}</button>
-        <button type="button" :disabled="busy" @click="showReject = false">Cancel</button>
+      <div v-if="sub.status === 'REJECTED' && sub.reason" class="banner danger">
+        <AppIcon name="undo" />
+        <div class="banner-body">
+          <strong>Sent back by {{ sub.decidedBy?.name }}</strong>
+          <p>“{{ sub.reason }}”</p>
+        </div>
       </div>
-    </form>
+      <div v-if="sub.status === 'DRAFT'" class="banner info">
+        <AppIcon name="pencil" />
+        <div class="banner-body">
+          The contributor changed this week after submitting it. It will come back to you when they resubmit.
+        </div>
+      </div>
 
-    <h3>History</h3>
-    <ol class="audit">
-      <li v-for="ev in detail.audit" :key="ev.id">
-        <time :datetime="ev.createdAt">{{ formatDateTime(ev.createdAt, tz) }}</time>
-        <span><strong>{{ AUDIT_LABELS[ev.action] }}</strong> by {{ ev.actor.name }}</span>
-        <span v-if="describe(ev)" class="muted">{{ describe(ev) }}</span>
-      </li>
-      <li v-if="detail.audit.length === 0" class="muted">No events yet.</li>
-    </ol>
+      <div class="table-wrap grid-box">
+        <table class="grid">
+          <thead>
+            <tr>
+              <th scope="col" class="task-col">Project / task</th>
+              <th v-for="d in days" :key="d" scope="col" :class="{ weekend: isWeekend(d) }">
+                <span class="dow">{{ formatWeekday(d) }}</span>
+                <span class="dom">{{ formatDayMonth(d) }}</span>
+              </th>
+              <th scope="col" class="total-col">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in grid.rows" :key="r.key">
+              <th scope="row" class="task-col">
+                <span class="task-cell">
+                  <span class="project-dot" :style="{ background: colorFor(r.projectId) }" aria-hidden="true" />
+                  <span class="task-text">
+                    <span class="project-name">{{ r.project }}</span>
+                    <span class="task-name">{{ r.task }}</span>
+                  </span>
+                </span>
+              </th>
+              <td
+                v-for="d in days"
+                :key="d"
+                class="num"
+                :class="{ nonbillable: r.cells.get(d)?.billable === false, weekend: isWeekend(d) }"
+                :title="r.cells.get(d)?.note ?? undefined"
+              >
+                {{ r.cells.has(d) ? fmt(r.cells.get(d)!.hours) : '' }}
+                <span v-if="r.cells.get(d)?.note" class="note-dot" aria-hidden="true" />
+              </td>
+              <td class="total-col num">{{ fmt(r.total) }}</td>
+            </tr>
+            <tr v-if="grid.rows.length === 0">
+              <td :colspan="9" class="empty-state">No hours logged this week.</td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr>
+              <th scope="row" class="task-col">Day total</th>
+              <td
+                v-for="d in days"
+                :key="d"
+                class="num"
+                :class="{ over: (grid.dayTotals.get(d) ?? 0) > DAY_WARN_HOURS }"
+              >
+                {{ (grid.dayTotals.get(d) ?? 0) > 0 ? fmt(grid.dayTotals.get(d)!) : '–' }}
+              </td>
+              <td class="total-col num">{{ fmt(grid.total) }}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      <p class="legend muted">Striped cells are non-billable. Hover a cell with a dot to read the note.</p>
+
+      <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+
+      <div v-if="(canApprove || canReject) && !showReject" class="actions">
+        <button v-if="canApprove" type="button" class="primary" :disabled="busy" @click="onApprove">
+          <AppIcon name="check" :size="16" />
+          {{ busy ? 'Approving…' : 'Approve week' }}
+        </button>
+        <button v-if="canReject" type="button" class="danger-outline" :disabled="busy" @click="showReject = true">
+          <AppIcon name="undo" :size="16" />
+          {{ sub.status === 'APPROVED' ? 'Reopen week…' : 'Send back…' }}
+        </button>
+      </div>
+
+      <form v-if="showReject" class="reject-form" novalidate @submit.prevent="onReject">
+        <label class="field">
+          <span>{{ sub.status === 'APPROVED' ? 'Why are you reopening this week?' : 'What needs to change?' }}</span>
+          <textarea
+            v-model="reason"
+            rows="3"
+            :maxlength="REASON_MAX"
+            required
+            placeholder="e.g. Tuesday's 10 h on Atlas should be split with Beacon"
+          />
+          <span class="hint">
+            {{ sub.user.name }} will see this message. {{ reasonLength }} / {{ REASON_MAX }}
+          </span>
+        </label>
+        <div class="actions">
+          <button type="submit" class="danger" :disabled="busy || !reasonValid">
+            {{ busy ? 'Sending…' : sub.status === 'APPROVED' ? 'Reopen week' : 'Send back' }}
+          </button>
+          <button type="button" :disabled="busy" @click="showReject = false">Cancel</button>
+        </div>
+      </form>
+
+      <h3>History</h3>
+      <ol class="timeline">
+        <li v-for="ev in detail.audit" :key="ev.id" :data-action="ev.action">
+          <span class="tl-icon"><AppIcon :name="AUDIT_ICONS[ev.action]" :size="14" /></span>
+          <div class="tl-body">
+            <span>
+              <strong>{{ AUDIT_LABELS[ev.action] }}</strong> by {{ ev.actor.name }}
+            </span>
+            <span v-if="describe(ev)" class="tl-detail">{{ describe(ev) }}</span>
+            <time class="tl-time" :datetime="ev.createdAt">{{ formatDateTime(ev.createdAt, tz) }}</time>
+          </div>
+        </li>
+        <li v-if="detail.audit.length === 0" class="muted">No events yet.</li>
+      </ol>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .review {
-  margin-top: 16px;
+  margin-top: 20px;
 }
+
 .review-header {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px;
+  padding: 18px 24px;
+  border-bottom: 1px solid var(--border);
 }
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 h2 {
   margin: 0;
-  font-size: 1.2rem;
+  font-size: 1.15rem;
+  font-weight: 650;
   display: flex;
   align-items: center;
   gap: 10px;
 }
-h3 {
-  margin: 20px 0 8px;
-  font-size: 1rem;
+
+.who p {
+  margin: 2px 0 0;
+  font-size: 0.875rem;
 }
-.review-header .muted {
-  margin: 4px 0 12px;
+
+.review-body {
+  padding: 20px 24px 24px;
 }
-.banner {
-  padding: 10px 12px;
-  border-radius: 6px;
-  margin: 0 0 12px;
+
+.totals {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 20px;
 }
-.info {
-  background: #eff6ff;
-  color: #1e40af;
+
+.totals div {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
 }
-.rejected {
-  background: #fee2e2;
-  color: #991b1b;
+
+.totals dt {
+  font-size: 0.78rem;
+  color: var(--muted);
 }
-.grid-wrap {
-  overflow-x: auto;
+
+.totals dd {
+  margin: 2px 0 0;
+  font-size: 1.25rem;
+  font-weight: 650;
 }
+
+.totals dd.warn {
+  color: var(--warn);
+}
+
+.grid-box {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
 .grid {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.9rem;
+  font-size: 0.875rem;
 }
+
 .grid th,
 .grid td {
+  position: relative;
   border-bottom: 1px solid var(--border);
-  padding: 6px;
+  padding: 9px 8px;
   text-align: center;
   white-space: nowrap;
 }
+
 .grid thead th {
-  font-weight: 600;
+  background: var(--surface-2);
   color: var(--muted);
+  font-weight: 600;
 }
+
+.grid thead th.weekend {
+  background: #f2f3f5;
+}
+
+.dow {
+  display: block;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.dom {
+  display: block;
+  color: var(--text-2);
+}
+
 .grid .task-col {
   text-align: left;
-  min-width: 200px;
+  min-width: 220px;
+  padding-left: 16px;
 }
+
+.task-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.project-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.task-text {
+  display: flex;
+  flex-direction: column;
+}
+
 .project-name {
-  display: block;
   font-weight: 600;
 }
-.nonbillable {
-  font-style: italic;
+
+.task-name {
+  font-size: 0.8rem;
+  font-weight: 400;
   color: var(--muted);
 }
-.total,
-tfoot th,
-tfoot td {
-  font-weight: 600;
+
+.weekend {
+  background: #fafafb;
 }
-tfoot th,
-tfoot td {
+
+.grid td.nonbillable {
+  background: repeating-linear-gradient(-45deg, #f6f7f9, #f6f7f9 4px, #eceef2 4px, #eceef2 8px);
+  color: var(--text-2);
+}
+
+.note-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.grid .total-col {
+  font-weight: 650;
+  padding-right: 16px;
+}
+
+.grid tfoot th,
+.grid tfoot td {
+  background: var(--surface-2);
+  font-weight: 650;
   border-bottom: none;
 }
-.over {
-  color: #b45309;
+
+.grid tfoot td.over {
+  color: var(--warn);
+  background: var(--warn-soft);
 }
-.grid .empty {
-  color: var(--muted);
-  padding: 24px;
+
+.grid td.empty-state {
+  padding: 32px 16px;
 }
-.summary {
-  font-size: 0.85rem;
+
+.legend {
+  margin: 8px 0 16px;
+  font-size: 0.78rem;
 }
+
 .actions {
   display: flex;
   gap: 8px;
-  margin-top: 12px;
 }
+
 .reject-form {
-  margin-top: 12px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid #fecdca;
+  border-radius: var(--radius);
+  background: var(--danger-soft);
 }
-button.danger {
-  background: #b91c1c;
-  border-color: #b91c1c;
-  color: #fff;
-  font-weight: 600;
+
+h3 {
+  margin: 28px 0 12px;
+  font-size: 0.95rem;
+  font-weight: 650;
 }
-.audit {
+
+.timeline {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+.timeline li {
+  position: relative;
+  display: flex;
+  gap: 12px;
+  padding-bottom: 16px;
+}
+
+/* Vertical line joining the event icons. */
+.timeline li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 13px;
+  top: 28px;
+  bottom: 0;
+  width: 2px;
+  background: var(--border);
+}
+
+.tl-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #f2f4f7;
+  color: var(--text-2);
+}
+
+li[data-action='APPROVE'] .tl-icon {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+li[data-action='REJECT'] .tl-icon {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+li[data-action='SUBMIT'] .tl-icon {
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+li[data-action='ENTRY_EDIT_AFTER_SUBMIT'] .tl-icon {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.tl-body {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  font-size: 0.9rem;
+  gap: 2px;
+  padding-top: 4px;
+  font-size: 0.875rem;
 }
-.audit li {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
+
+.tl-detail {
+  color: var(--text-2);
 }
-.audit time {
-  color: var(--muted);
-  min-width: 150px;
-}
-.status-badge {
-  padding: 2px 10px;
-  border-radius: 999px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  background: #f3f4f6;
+
+.tl-time {
+  font-size: 0.78rem;
   color: var(--muted);
 }
-.status-badge[data-status='SUBMITTED'] {
-  background: #dbeafe;
-  color: #1e40af;
-}
-.status-badge[data-status='APPROVED'] {
-  background: #dcfce7;
-  color: #166534;
-}
-.status-badge[data-status='REJECTED'] {
-  background: #fee2e2;
-  color: #991b1b;
+
+@media (max-width: 760px) {
+  .totals {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 </style>

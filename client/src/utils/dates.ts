@@ -38,6 +38,23 @@ export function formatDay(date: string): string {
   return dayLabel.format(parse(date));
 }
 
+const weekdayLabel = new Intl.DateTimeFormat('en-GB', { weekday: 'short', timeZone: 'UTC' });
+const dayMonthLabel = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+
+// Grid column headers: "Mon" on top, "19 Oct" below.
+export function formatWeekday(date: string): string {
+  return weekdayLabel.format(parse(date));
+}
+
+export function formatDayMonth(date: string): string {
+  return dayMonthLabel.format(parse(date));
+}
+
+export function isWeekend(date: string): boolean {
+  const dow = parse(date).getUTCDay();
+  return dow === 0 || dow === 6;
+}
+
 export function formatWeek(monday: string): string {
   return `${rangeLabel.format(parse(monday))} – ${rangeLabel.format(parse(addDays(monday, 6)))}`;
 }

@@ -25,6 +25,8 @@ On start, the server container runs `prisma migrate deploy`, then seeds demo dat
 
 All demo accounts use the password **`Demo@Pass2026`** (local demo data only).
 
+The login page lists these accounts under **Demo accounts**. Clicking one fills in the form, and you still press **Sign in**. The list appears in `npm run dev` and in the Docker build (compose passes the `VITE_DEMO_LOGIN=true` build arg, next to `SEED_DEMO_DATA`). Any other production build leaves it out, and the demo password isn't in the bundle.
+
 | Email | Role | Manager | Lands on |
 |-------|------|---------|----------|
 | `finance@example.com` | Finance | – | Lock periods |
@@ -129,6 +131,11 @@ The spec leaves these open. Each choice and its reason is recorded here; to be c
 | Empty week | Submitting a week with no entries → **400** | Nothing to approve |
 | Submit/edit races | Entry writes and submit/approve/reject take the same per-user-week advisory lock | An edit can never land "between" a submit/approve and its status check |
 | JWT storage | **`httpOnly; Secure; SameSite=Strict` cookie** set by the server at login and cleared at logout. Never localStorage. The client keeps only the user profile (from `/api/auth/me`) in Pinia | localStorage is readable by any XSS. An httpOnly cookie isn't, and SameSite=Strict plus an Origin check on writes blocks CSRF for this same-origin app (changed from the original plan for security) |
+| Lock scope and month mapping | A lock covers one calendar month for **all projects**. `workDate` is already the project-local date, so the trigger checks `date_trunc('month', workDate)` directly, with no timezone math in SQL. An UPDATE checks both the OLD and the NEW month, so an entry can't be moved out of (or into) a locked month | Keeps the trigger simple; the timezone rule is applied once, when `workDate` is computed |
+| One active lock per month | A `BEFORE INSERT` trigger on `LockedPeriod` rejects a second row for the same month while one has `unlockedAt IS NULL` (→ **409**) | A partial unique index would be cleaner, but Prisma 6 drops indexes it can't model (see `.claude/rules/database.md`). Triggers are safe |
+| Lock vs in-flight edit (race) | Locking takes `pg_advisory_xact_lock(month)` (exclusive); the `enforce_period_lock` trigger takes `pg_advisory_xact_lock_shared(month)` before it checks `LockedPeriod`. A lock waits for in-flight entry writes to commit; any write that starts afterwards sees the lock and fails | No entry can ever be committed after its own month's lock. Tested with two concurrent transactions |
+| Unlock and relock (stretch) | Unlock sets `unlockedAt`, `unlockedById` and `unlockReason` (3–500 chars) on the lock row; a CHECK keeps all three null or all set. Relocking inserts a **new** row and writes a `RELOCK` audit event that references the previous lock | Lock rows are never reused, so the history of locks, unlocks and relocks stays visible and distinguishable from the original lock |
+| Lock vs submissions | Submit, approve and reject never write `TimeEntry`, so they still work on weeks that overlap a locked month. Locking is allowed even when that month has unapproved (DRAFT/SUBMITTED/REJECTED) weeks; the lock response and the Finance screen list those weeks as a warning. On a rejected week, the contributor can only change days outside the locked month | Finance decides when to lock; the system never blocks invoicing because of a late approval, but it shows what is still pending |
 
 ### Time entry API (Phase 2)
 
@@ -231,6 +238,74 @@ Full rules: [CLAUDE.md](CLAUDE.md) and [.claude/rules/](.claude/rules/).
 - [ ] Phase 4 – Period lock (Thu Nov 19)
 - [ ] Phase 5 – Rollups and budget report (Mon Nov 23)
 - [ ] Phase 6 – Hardening, tests, docs (Final: Wed Nov 25)
+
+### Phase 4 – Period lock (Thu Nov 19)
+
+**Schema / migrations**
+- Add `unlockedById` (FK + index) and `unlockReason` to `LockedPeriod`, a CHECK so the unlock fields are all null or all set, and `RELOCK` to `AuditAction`.
+- Hand-written SQL migration: the `enforce_period_lock` trigger on `TimeEntry` (`BEFORE INSERT OR UPDATE OR DELETE`, shared advisory lock per month, raises `PERIOD_LOCKED` with a fixed SQLSTATE) and the one-active-lock-per-month trigger on `LockedPeriod`.
+- Fix the stale "partial unique index" comment at the top of `schema.prisma`.
+
+**API** (Finance only; other roles get 403)
+
+| Method | Route | Notes |
+|--------|-------|-------|
+| GET | `/api/locks?year=YYYY` | Locks for that year, including unlocked ones |
+| POST | `/api/locks` | `{ month: "YYYY-MM" }`. 201 `{ lock, pendingWeeks[] }`; 409 if already locked. Writes a `LOCK` (or `RELOCK`) audit row |
+| POST | `/api/locks/:id/unlock` | Stretch. `{ reason }` (3–500 chars). 409 if already unlocked. Writes an `UNLOCK` audit row |
+
+- Entry service: app-level pre-check returns a friendly **423** before the write; the error handler maps the trigger's `PERIOD_LOCKED` to 423 too.
+- Client: Finance "Lock periods" screen; locked days are read-only in the weekly grid with a "Locked" badge.
+
+**Tests** (`tests/locks.test.ts`, never skipped)
+- Create, edit, delete, and moving an entry out of a locked month through the API → all **423**.
+- The same three through raw SQL (`$executeRaw`, bypassing the service) → `PERIOD_LOCKED`.
+- Contributor or manager calling the lock routes → 403; a second lock on the same month → 409.
+- Race: an entry write held open in one transaction while another locks the month → the lock waits, and no entry is committed after the lock.
+- Unlock → writes succeed; relock → new row + `RELOCK` audit event.
+
+**Demo 5 script (walkthrough Q1)**
+1. As `finance@example.com`, lock October 2026. The response lists any weeks still pending.
+2. As Asha in Postman: `POST`, `PATCH` and `DELETE` on an October entry → **423 Period locked**.
+3. In `psql`, `UPDATE "TimeEntry" SET hours = 1 WHERE ...` on an October row → `ERROR: PERIOD_LOCKED`. The lock holds even without the API.
+4. Show the `LOCK` row in `AuditLog`.
+
+### Phase 5 – Rollups and budget report (Mon Nov 23)
+
+All computed on read with one SQL `GROUP BY` each (see Design decisions). Managers see only their own projects; Finance sees all projects; contributors get 403.
+
+| Method | Route | Notes |
+|--------|-------|-------|
+| GET | `/api/reports/rollup?groupBy=person\|project\|month&from=YYYY-MM&to=YYYY-MM` | Total, billable and non-billable hours. `groupBy` maps to columns through a fixed whitelist; range ≤ 36 months |
+| GET | `/api/reports/budget?from=YYYY-MM&to=YYYY-MM` | Per project: `budgetHours`, logged hours, remaining, % used, `overBudget` flag. Delta Support Desk shows as over budget in the seed |
+
+- Client: Reports page (filters debounced ≈ 300 ms) and a budget table with over-budget rows highlighted.
+- Tests: exact match against the seeded totals in the table above; 403 for contributors; a manager can't see the other team's projects.
+
+### Phase 6 – Hardening, tests, docs (Final: Wed Nov 25)
+
+- `scripts/seed-large.ts`: two years of simulated entries across many projects, inserted with `createMany` in batches of 1,000.
+- `EXPLAIN ANALYZE` for the rollup and budget queries against that seed, any indexes added in response, and the before/after plans recorded in `docs/perf.md`.
+- Final pass on the test plan below, the `npm audit --omit=dev` check, and a fresh `docker compose up --build` from a clean clone.
+
+## Test plan (spec §6 → automated tests)
+
+| Spec check | Test file | Status |
+|------------|-----------|--------|
+| Bad input rejected before business logic (negative hours, unknown project/task, `2026-02-30`) | `entries.test.ts` › *rejects bad input with 400 and writes nothing* | ✅ |
+| No anonymous path | `auth.test.ts` › *no anonymous access* (every new route is added here) | ✅ |
+| Contributor can't read or change another user's entry by ID | `entries.test.ts` › *another contributor's entry* | ✅ |
+| Manager can only approve and view their own reports' weeks | `submissions.test.ts` › *manager review* | ✅ |
+| Submit, approve and reject leave an audit trace | `submissions.test.ts` | ✅ |
+| Database rejects impossible states | `dbConstraints.test.ts` | ✅ |
+| Timezone rule (IST → New York lands on the previous day) | `time.test.ts` | ✅ |
+| **Lock: create, edit and delete through the API all rejected** | `locks.test.ts` | Phase 4 |
+| **Lock: same writes via raw SQL fail in the database** | `locks.test.ts` | Phase 4 |
+| Lock and unlock leave an audit trace | `locks.test.ts` | Phase 4 |
+| Lock vs in-flight edit never leaves an entry after its lock | `locks.test.ts` › *race* | Phase 4 |
+| Rollups and budget report are correct and role-scoped | `reports.test.ts` | Phase 5 |
+| Rollups and budget report stay fast at 2 years of data | `docs/perf.md` (EXPLAIN ANALYZE) | Phase 6 |
+| `docker compose up` with only `.env` | Manual check from a clean clone | Phase 6 |
 
 ## Known notes
 

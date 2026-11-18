@@ -3,6 +3,9 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 COPY . .
+# Demo builds only: shows one-click demo accounts on the login page (see src/utils/demoAccounts.ts).
+ARG VITE_DEMO_LOGIN=false
+ENV VITE_DEMO_LOGIN=$VITE_DEMO_LOGIN
 RUN npm run build
 
 # Runs nginx as a non-root user, listening on 8080.
