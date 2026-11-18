@@ -307,6 +307,12 @@ describe('locking a month', () => {
   describe('lock vs submissions', () => {
     it('still lets the manager reopen an approved week that overlaps the locked month, but its days stay locked', async () => {
       const week = await request(app).get('/api/submissions/week?weekStart=2027-03-08').set('Cookie', elena);
+
+      // The review screen is told the week is locked, so the manager can warn before sending it back.
+      const review = await request(app).get(`/api/submissions/${week.body.data.submission.id}`).set('Cookie', managerB);
+      expect(review.status).toBe(200);
+      expect(review.body.data.lockedMonths).toEqual([MARCH]);
+
       const res = await request(app)
         .post(`/api/submissions/${week.body.data.submission.id}/reject`)
         .set('Cookie', managerB)

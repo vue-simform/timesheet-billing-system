@@ -173,6 +173,7 @@ describe('manager review', () => {
       expect(res.body.data.entries[0]).toMatchObject({ workDate: '2027-01-04', hours: 8, project: { name: 'Atlas Billing Portal' } });
       expect(res.body.data.audit.map((a: { action: string }) => a.action)).toEqual(['SUBMIT']);
       expect(res.body.data.audit[0].actor.name).toBe('Chloe Martin');
+      expect(res.body.data.lockedMonths).toEqual([]);
     }
   });
 

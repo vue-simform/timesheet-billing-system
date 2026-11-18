@@ -12,6 +12,7 @@ import {
   formatDay,
   formatDayMonth,
   formatHours as fmt,
+  formatMonth,
   formatWeek,
   formatWeekday,
   isWeekend,
@@ -51,6 +52,17 @@ const canApprove = computed(() => sub.value.status === 'SUBMITTED');
 const canReject = computed(() => sub.value.status === 'SUBMITTED' || sub.value.status === 'APPROVED');
 const reasonLength = computed(() => reason.value.trim().length);
 const reasonValid = computed(() => reasonLength.value >= REASON_MIN && reasonLength.value <= REASON_MAX);
+
+// Days of this week in a month Finance has locked: if the week is sent back, the contributor can't change them.
+const isLocked = (d: string) => props.detail.lockedMonths.includes(d.slice(0, 7));
+const lockedDays = computed(() => days.value.filter(isLocked));
+const allLocked = computed(() => lockedDays.value.length === days.value.length);
+const lockedMonthNames = computed(() => props.detail.lockedMonths.map((m) => formatMonth(m)).join(' and '));
+const lockedRange = computed(() => {
+  const ds = lockedDays.value;
+  if (ds.length === 0) return '';
+  return ds.length === 1 ? formatDayMonth(ds[0]) : `${formatDayMonth(ds[0])} – ${formatDayMonth(ds[ds.length - 1])}`;
+});
 
 // Reset the form whenever a different week is opened.
 watch(
@@ -200,9 +212,10 @@ const onReject = () => {
           <thead>
             <tr>
               <th scope="col" class="task-col">Project / task</th>
-              <th v-for="d in days" :key="d" scope="col" :class="{ weekend: isWeekend(d) }">
+              <th v-for="d in days" :key="d" scope="col" :class="{ weekend: isWeekend(d), locked: isLocked(d) }">
                 <span class="dow">{{ formatWeekday(d) }}</span>
                 <span class="dom">{{ formatDayMonth(d) }}</span>
+                <span v-if="isLocked(d)" class="badge lock-badge" data-status="LOCKED">Locked</span>
               </th>
               <th scope="col" class="total-col">Total</th>
             </tr>
@@ -279,6 +292,22 @@ const onReject = () => {
             {{ sub.user.name }} will see this message. {{ reasonLength }} / {{ REASON_MAX }}
           </span>
         </label>
+        <div v-if="lockedDays.length" class="banner warn">
+          <AppIcon name="lock" />
+          <div class="banner-body">
+            <template v-if="allLocked">
+              <strong>This whole week is in {{ lockedMonthNames }}, which Finance has locked</strong>
+              <p>
+                {{ sub.user.name }} won't be able to change any of these hours unless Finance unlocks the month. They can
+                only resubmit the week as it is.
+              </p>
+            </template>
+            <template v-else>
+              <strong>{{ lockedRange }} {{ lockedDays.length === 1 ? 'is' : 'are' }} in {{ lockedMonthNames }}, which Finance has locked</strong>
+              <p>{{ sub.user.name }} can change only the other days unless Finance unlocks the month.</p>
+            </template>
+          </div>
+        </div>
         <div class="actions">
           <button type="submit" class="danger" :disabled="busy || !reasonValid">
             {{ busy ? 'Sending…' : sub.status === 'APPROVED' ? 'Reopen week' : 'Send back' }}
@@ -400,6 +429,17 @@ h2 {
 
 .grid thead th.weekend {
   background: #f2f3f5;
+}
+
+.grid thead th.locked {
+  background: var(--locked-soft);
+}
+
+.lock-badge {
+  display: inline-flex;
+  margin-top: 4px;
+  padding: 0 7px;
+  font-size: 0.68rem;
 }
 
 .dow {

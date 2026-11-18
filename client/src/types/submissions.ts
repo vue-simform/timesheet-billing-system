@@ -52,6 +52,7 @@ export interface SubmissionDetail {
   submission: WeekSubmission & { id: string; user: Ref };
   entries: SubmissionEntry[];
   audit: AuditEvent[];
+  lockedMonths: string[]; // YYYY-MM months of this week that Finance has locked
 }
 
 export const STATUS_LABELS: Record<SubmissionStatus, string> = {

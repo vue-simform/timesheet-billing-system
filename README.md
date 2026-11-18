@@ -177,7 +177,7 @@ APPROVED  --any entry create/edit/delete--> 409     (nothing changes)
 | GET | `/api/submissions/week?weekStart=YYYY-MM-DD` | Contributor | Status of my week; a never-submitted week is `{ id: null, status: "DRAFT" }` |
 | POST | `/api/submissions` | Contributor | `{ weekStart }` (must be a Monday). 400 if the week has no hours, 409 if already submitted/approved |
 | GET | `/api/submissions?status=SUBMITTED&limit=50` | Manager | Direct reports' weeks with `totalHours`/`billableHours` (one SQL aggregate). `status`: SUBMITTED (default) / APPROVED / REJECTED; `limit` ≤ 100 |
-| GET | `/api/submissions/:id` | Owner or owner's manager | `{ submission, entries[], audit[] }`; anyone else gets 404 |
+| GET | `/api/submissions/:id` | Owner or owner's manager | `{ submission, entries[], audit[], lockedMonths[] }`; anyone else gets 404. `lockedMonths` (Phase 4) lets the review warn before sending back a week the contributor can't fully change |
 | POST | `/api/submissions/:id/approve` | Manager | Only from SUBMITTED (else 409). Another team's manager → 403 |
 | POST | `/api/submissions/:id/reject` | Manager | `{ reason }` (3–500 chars). From SUBMITTED or APPROVED (else 409) |
 

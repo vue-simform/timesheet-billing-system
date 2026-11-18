@@ -2,10 +2,11 @@ import { AuditAction, Prisma, Role, SubmissionStatus } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { HttpError } from '../utils/HttpError';
 import type { AuthUser } from '../utils/jwt';
-import { dateOnlyToDb, dbToDateOnly, weekBounds } from '../utils/time';
+import { dateOnlyToDb, dbToDateOnly, monthsInRange, weekBounds } from '../utils/time';
 import type { ListSubmissionsQuery } from '../validators/submission.validators';
 import { lockUserWeeks } from './advisoryLocks';
 import * as auditService from './audit.service';
+import { activeLockedMonths } from './lock.service';
 
 /**
  * Weekly submit -> approve / reject-with-reason. State machine:
@@ -168,7 +169,7 @@ export async function getSubmission(user: AuthUser, id: string) {
   const weekStart = dbToDateOnly(row.weekStart);
   const { weekEnd } = weekBounds(weekStart);
 
-  const [entries, audit] = await Promise.all([
+  const [entries, audit, lockedMonths] = await Promise.all([
     prisma.timeEntry.findMany({
       where: { userId: row.userId, workDate: { gte: row.weekStart, lte: dateOnlyToDb(weekEnd) } },
       select: {
@@ -188,6 +189,8 @@ export async function getSubmission(user: AuthUser, id: string) {
       orderBy: { createdAt: 'asc' },
       take: AUDIT_LIMIT,
     }),
+    // So the reviewer knows which days the contributor can no longer change if the week is sent back.
+    activeLockedMonths(prisma, monthsInRange(weekStart, weekEnd)),
   ]);
 
   const { userId: _userId, user: owner, ...submission } = row;
@@ -195,6 +198,7 @@ export async function getSubmission(user: AuthUser, id: string) {
     submission: { ...toDto(submission), user: owner },
     entries: entries.map((e) => ({ ...e, workDate: dbToDateOnly(e.workDate), hours: Number(e.hours) })),
     audit,
+    lockedMonths,
   };
 }
 

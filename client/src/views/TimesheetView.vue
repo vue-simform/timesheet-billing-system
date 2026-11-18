@@ -234,7 +234,15 @@ onMounted(async () => {
       <div class="banner-body">
         <strong>{{ timesheet.submission.decidedBy?.name ?? 'Your manager' }} sent this week back</strong>
         <p>“{{ timesheet.submission.reason }}”</p>
-        <p>Fix the entries, then resubmit.</p>
+        <p v-if="!lockedMonthLabels.length">Fix the entries, then resubmit.</p>
+        <p v-else-if="timesheet.allLocked">
+          This week is in {{ lockedMonthLabels.join(' and ') }}, which is locked for invoicing, so its hours can't be changed.
+          Ask Finance to unlock the month if they need correcting, or resubmit the week as it is.
+        </p>
+        <p v-else>
+          Days in {{ lockedMonthLabels.join(' and ') }} are locked for invoicing. Fix the other days, then resubmit. Ask
+          Finance to unlock the month if a locked day needs correcting.
+        </p>
       </div>
     </div>
     <div v-else-if="timesheet.status === 'SUBMITTED'" class="banner info" role="status">
@@ -253,7 +261,12 @@ onMounted(async () => {
     </div>
   </template>
 
-  <div v-if="lockedMonthLabels.length && !timesheet.loading" class="banner locked" role="status">
+  <!-- A rejected week explains the lock in its own banner above. -->
+  <div
+    v-if="lockedMonthLabels.length && !timesheet.loading && timesheet.status !== 'REJECTED'"
+    class="banner locked"
+    role="status"
+  >
     <AppIcon name="lock" />
     <div class="banner-body">
       <strong>{{ lockedMonthLabels.join(' and ') }} {{ lockedMonthLabels.length > 1 ? 'are' : 'is' }} locked for invoicing</strong>
