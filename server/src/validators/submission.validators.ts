@@ -1,9 +1,7 @@
 import { z } from 'zod';
 import { weekBounds } from '../utils/time';
-import { dateOnly } from './common.validators';
+import { dateOnly, reasonText } from './common.validators';
 
-export const REASON_MIN = 3;
-export const REASON_MAX = 500;
 export const LIST_LIMIT_DEFAULT = 50;
 export const LIST_LIMIT_MAX = 100;
 
@@ -14,13 +12,7 @@ export const submitWeekSchema = z.strictObject({ weekStart: monday });
 
 export const weekQuery = z.strictObject({ weekStart: monday });
 
-export const rejectSchema = z.strictObject({
-  reason: z
-    .string()
-    .trim()
-    .min(REASON_MIN, `Give a reason of at least ${REASON_MIN} characters`)
-    .max(REASON_MAX, `Reason cannot exceed ${REASON_MAX} characters`),
-});
+export const rejectSchema = z.strictObject({ reason: reasonText });
 
 // Manager's team list. DRAFT isn't listable: managers only see weeks that were handed in.
 export const listSubmissionsQuery = z.strictObject({

@@ -1,8 +1,10 @@
 // Raw-SQL extras that Prisma can't model live in the migrations:
-//   - CHECK constraints (hours range/step, Monday weekStart, lowercase email, submission status <-> fields, ...)
-//   - partial unique index: one active lock per month
+//   - CHECK constraints (hours range/step, Monday weekStart, lowercase email, submission status <-> fields,
+//     whole-month locks, unlock fields all-or-none, ...)
 //   - AuditLog append-only trigger
-//   - Phase 4: enforce_period_lock trigger on TimeEntry
+//   - enforce_period_lock trigger on TimeEntry (the period lock; never bypass it)
+//   - one_active_lock_per_month trigger on LockedPeriod (a trigger, not a partial unique index:
+//     Prisma 6 drops indexes it can't model)
 
 generator client {
   provider      = "prisma-client-js"
@@ -33,6 +35,7 @@ enum AuditAction {
   REJECT
   LOCK
   UNLOCK
+  RELOCK
   ENTRY_EDIT_AFTER_SUBMIT
 }
 
@@ -53,7 +56,8 @@ model User {
   timeEntries     TimeEntry[]
   submissions     WeeklySubmission[] @relation("SubmissionOwner")
   decisions       WeeklySubmission[] @relation("SubmissionDecider")
-  locks           LockedPeriod[]
+  locks           LockedPeriod[]     @relation("PeriodLocker")
+  unlocks         LockedPeriod[]     @relation("PeriodUnlocker")
   auditLogs       AuditLog[]
 
   @@index([managerId])
@@ -110,6 +114,7 @@ model TimeEntry {
   @@unique([userId, taskId, workDate])
   @@index([userId, workDate])
   @@index([projectId, workDate])
+  @@index([workDate]) // month-wide scans across all users (pending weeks on lock, monthly rollups)
   @@index([taskId])
   @@index([submissionId])
 }
@@ -135,18 +140,24 @@ model WeeklySubmission {
   @@index([decidedById])
 }
 
+// One row per lock. Unlocking fills the unlock fields (all three or none, CHECK constraint); relocking inserts a
+// NEW row, so the history stays visible. A trigger allows only one active (unlockedAt IS NULL) row per month.
 model LockedPeriod {
-  id          String    @id @default(uuid()) @db.Uuid
-  periodStart DateTime  @db.Date // first day of month
-  periodEnd   DateTime  @db.Date // last day of month
-  lockedById  String    @db.Uuid
-  lockedAt    DateTime  @default(now()) @db.Timestamptz(3)
-  unlockedAt  DateTime? @db.Timestamptz(3) // stretch: unlock-with-reason
+  id           String    @id @default(uuid()) @db.Uuid
+  periodStart  DateTime  @db.Date // first day of month
+  periodEnd    DateTime  @db.Date // last day of month
+  lockedById   String    @db.Uuid
+  lockedAt     DateTime  @default(now()) @db.Timestamptz(3)
+  unlockedAt   DateTime? @db.Timestamptz(3)
+  unlockedById String?   @db.Uuid
+  unlockReason String?
 
-  lockedBy User @relation(fields: [lockedById], references: [id], onDelete: Restrict)
+  lockedBy   User  @relation("PeriodLocker", fields: [lockedById], references: [id], onDelete: Restrict)
+  unlockedBy User? @relation("PeriodUnlocker", fields: [unlockedById], references: [id], onDelete: Restrict)
 
   @@index([periodStart, periodEnd])
   @@index([lockedById])
+  @@index([unlockedById])
 }
 
 // Append-only: a DB trigger rejects UPDATE and DELETE.

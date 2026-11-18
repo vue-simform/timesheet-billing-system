@@ -240,7 +240,8 @@ export async function approveSubmission(manager: AuthUser, id: string): Promise<
 }
 
 // Rejecting an APPROVED week is how a manager reopens it for corrections (README: edit after approval).
-// Phase 4: block this for weeks inside a locked period.
+// Allowed even when the week overlaps a locked month (README "Lock vs submissions"): reject never writes
+// TimeEntry, and the contributor can then change only the days outside the locked month.
 export async function rejectSubmission(manager: AuthUser, id: string, reason: string): Promise<SubmissionDto> {
   return prisma.$transaction(async (tx) => {
     const current = await loadForDecision(tx, manager, id);

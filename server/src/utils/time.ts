@@ -55,6 +55,38 @@ export function weekBounds(date: string): { weekStart: string; weekEnd: string }
   };
 }
 
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+export function isMonth(value: string): boolean {
+  return MONTH.test(value);
+}
+
+// 'YYYY-MM-DD' -> 'YYYY-MM'. Locks cover calendar months of workDate (already the project-local date).
+export function monthOf(date: string): string {
+  return date.slice(0, 7);
+}
+
+// 'YYYY-MM' -> first and last day of that month.
+export function monthBounds(month: string): { start: string; end: string } {
+  const d = DateTime.fromISO(`${month}-01`, { zone: 'utc' });
+  return { start: d.toISODate()!, end: d.endOf('month').toISODate()! };
+}
+
+// Every month ('YYYY-MM') touched by an inclusive date range. Callers bound the range (validators).
+export function monthsInRange(from: string, to: string): string[] {
+  const months: string[] = [];
+  const last = DateTime.fromISO(to, { zone: 'utc' }).startOf('month');
+  for (let d = DateTime.fromISO(from, { zone: 'utc' }).startOf('month'); d <= last; d = d.plus({ months: 1 })) {
+    months.push(d.toFormat('yyyy-MM'));
+  }
+  return months;
+}
+
+// 'YYYY-MM' -> 'October 2026' (fixed English locale, for API messages).
+export function monthLabel(month: string): string {
+  return DateTime.fromISO(`${month}-01`, { zone: 'utc', locale: 'en' }).toFormat('LLLL yyyy');
+}
+
 export function daysBetween(from: string, to: string): number {
   return DateTime.fromISO(to, { zone: 'utc' }).diff(DateTime.fromISO(from, { zone: 'utc' }), 'days').days;
 }

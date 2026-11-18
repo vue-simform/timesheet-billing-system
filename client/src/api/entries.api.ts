@@ -1,9 +1,15 @@
 import { http } from './http';
 import type { Entry, EntryInput, SaveResult } from '@/types/entries';
 
-export async function fetchEntries(from: string, to: string, signal?: AbortSignal): Promise<Entry[]> {
-  const res = await http.get<{ data: { entries: Entry[] } }>('/entries', { params: { from, to }, signal });
-  return res.data.data.entries;
+export interface EntryList {
+  entries: Entry[];
+  lockedMonths: string[];
+}
+
+// My entries in the range, plus the months (YYYY-MM) in it that Finance has locked.
+export async function fetchEntries(from: string, to: string, signal?: AbortSignal): Promise<EntryList> {
+  const res = await http.get<{ data: EntryList }>('/entries', { params: { from, to }, signal });
+  return res.data.data;
 }
 
 export async function createEntry(input: EntryInput): Promise<SaveResult> {

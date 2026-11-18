@@ -4,6 +4,7 @@ type Tx = Prisma.TransactionClient;
 
 export const AuditEntity = {
   WeeklySubmission: 'WeeklySubmission',
+  LockedPeriod: 'LockedPeriod',
 } as const;
 
 export interface AuditEvent {

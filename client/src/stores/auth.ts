@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import * as authApi from '@/api/auth.api';
 import type { User } from '@/types/auth';
 import { useApprovalsStore } from './approvals';
+import { useLocksStore } from './locks';
 import { useProjectsStore } from './projects';
 import { useTimesheetStore } from './timesheet';
 
@@ -46,6 +47,7 @@ export const useAuthStore = defineStore('auth', () => {
     useProjectsStore().reset();
     useTimesheetStore().reset();
     useApprovalsStore().reset();
+    useLocksStore().reset();
   }
 
   return { user, isAuthenticated, ensureSession, login, logout, clear };

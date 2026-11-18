@@ -28,7 +28,8 @@ const AUDIT_ICONS: Record<AuditAction, IconName> = {
   APPROVE: 'check',
   REJECT: 'undo',
   LOCK: 'lock',
-  UNLOCK: 'lock',
+  UNLOCK: 'unlock',
+  RELOCK: 'lock',
   ENTRY_EDIT_AFTER_SUBMIT: 'pencil',
 };
 

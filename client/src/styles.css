@@ -24,6 +24,8 @@
   --danger-soft: #fef3f2;
   --info: #175cd3;
   --info-soft: #eff8ff;
+  --locked: #475467;
+  --locked-soft: #f2f4f7;
 
   --radius: 8px;
   --radius-sm: 6px;
@@ -246,6 +248,16 @@ button.link {
   color: var(--danger);
 }
 
+.badge[data-status='LOCKED'] {
+  background: var(--locked);
+  color: #ffffff;
+}
+
+.badge[data-status='OPEN'] {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
 /* ---------- Banners ---------- */
 
 .banner {
@@ -300,6 +312,12 @@ button.link {
   background: var(--danger-soft);
   border-color: #fecdca;
   color: #912018;
+}
+
+.banner.locked {
+  background: var(--locked-soft);
+  border-color: var(--border-strong);
+  color: var(--text-2);
 }
 
 /* ---------- Forms ---------- */

@@ -1,6 +1,6 @@
 export type SubmissionStatus = 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED';
 export type ReviewStatus = Exclude<SubmissionStatus, 'DRAFT'>;
-export type AuditAction = 'SUBMIT' | 'APPROVE' | 'REJECT' | 'LOCK' | 'UNLOCK' | 'ENTRY_EDIT_AFTER_SUBMIT';
+export type AuditAction = 'SUBMIT' | 'APPROVE' | 'REJECT' | 'LOCK' | 'UNLOCK' | 'RELOCK' | 'ENTRY_EDIT_AFTER_SUBMIT';
 
 export interface Ref {
   id: string;
@@ -67,5 +67,6 @@ export const AUDIT_LABELS: Record<AuditAction, string> = {
   REJECT: 'Rejected',
   LOCK: 'Period locked',
   UNLOCK: 'Period unlocked',
+  RELOCK: 'Period locked again',
   ENTRY_EDIT_AFTER_SUBMIT: 'Edited after submit (back to draft)',
 };

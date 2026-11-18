@@ -1,5 +1,6 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { z, ZodError } from 'zod';
+import { hasDbErrorTag } from '../utils/dbErrors';
 import { HttpError } from '../utils/HttpError';
 import { logger } from '../lib/logger';
 
@@ -21,9 +22,14 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
     return;
   }
 
-  // The Postgres trigger raises PERIOD_LOCKED; Prisma wraps it, so match on the text.
-  if (err instanceof Error && err.message.includes('PERIOD_LOCKED')) {
+  // Our Postgres triggers raise tagged errors; Prisma wraps them, so match on the tag (utils/dbErrors.ts).
+  // This catches a lock that committed after the entry service's own 423 pre-check.
+  if (hasDbErrorTag(err, 'PERIOD_LOCKED')) {
     res.status(423).json({ error: { code: 'PERIOD_LOCKED', message: 'This period is locked' } });
+    return;
+  }
+  if (hasDbErrorTag(err, 'PERIOD_ALREADY_LOCKED') || hasDbErrorTag(err, 'LOCK_HISTORY_IMMUTABLE')) {
+    res.status(409).json({ error: { code: 'CONFLICT', message: 'This lock was changed by someone else. Reload and try again.' } });
     return;
   }
 

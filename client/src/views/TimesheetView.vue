@@ -15,6 +15,7 @@ import {
   formatDay,
   formatDayMonth,
   formatHours as fmt,
+  formatMonth,
   formatWeek,
   formatWeekday,
   isValidDate,
@@ -113,12 +114,19 @@ function rowTotal(r: Row) {
 
 function cellLabel(r: Row, date: string, entry: Entry | undefined) {
   const base = `${label(r)}, ${formatDay(date)}`;
-  if (!entry) return `${base}: no time logged`;
-  const parts = [`${base}: ${fmt(entry.hours)} hours`];
-  if (!entry.billable) parts.push('non-billable');
-  if (entry.note) parts.push('note: ' + entry.note);
+  const parts = [entry ? `${base}: ${fmt(entry.hours)} hours` : `${base}: no time logged`];
+  if (entry && !entry.billable) parts.push('non-billable');
+  if (entry?.note) parts.push('note: ' + entry.note);
+  if (timesheet.isLocked(date)) parts.push('locked');
   return parts.join(', ');
 }
+
+// Locked months that appear in the visible week, for the banner ("October 2026").
+const lockedMonthLabels = computed(() =>
+  [...new Set(timesheet.lockedDays.map((d) => d.slice(0, 7)))].map((m) => formatMonth(m)),
+);
+
+const cellDisabled = (date: string) => timesheet.readOnly || timesheet.isLocked(date);
 
 async function onSubmitWeek() {
   submitError.value = null;
@@ -134,7 +142,7 @@ function goToWeek(monday: string) {
 }
 
 function openCell(r: Row, date: string) {
-  if (timesheet.readOnly) return;
+  if (cellDisabled(date)) return;
   const entry = cells.value.get(r.key)?.get(date) ?? null;
   dialogTarget.value = { entry, projectId: r.projectId, taskId: r.taskId, workDate: date };
 }
@@ -245,6 +253,17 @@ onMounted(async () => {
     </div>
   </template>
 
+  <div v-if="lockedMonthLabels.length && !timesheet.loading" class="banner locked" role="status">
+    <AppIcon name="lock" />
+    <div class="banner-body">
+      <strong>{{ lockedMonthLabels.join(' and ') }} {{ lockedMonthLabels.length > 1 ? 'are' : 'is' }} locked for invoicing</strong>
+      <p>
+        Days marked <em>Locked</em> are read-only. Ask Finance if something in a locked month needs correcting.
+        <template v-if="!timesheet.allLocked">You can still change the other days of this week.</template>
+      </p>
+    </div>
+  </div>
+
   <div v-if="timesheet.notice" class="banner info" role="status">
     <AppIcon name="info" />
     <div class="banner-body">{{ timesheet.notice }}</div>
@@ -276,10 +295,11 @@ onMounted(async () => {
               :key="d"
               scope="col"
               class="day-col"
-              :class="{ today: d === today, weekend: isWeekend(d) }"
+              :class="{ today: d === today, weekend: isWeekend(d), locked: timesheet.isLocked(d) }"
             >
               <span class="dow">{{ formatWeekday(d) }}</span>
               <span class="dom">{{ formatDayMonth(d) }}</span>
+              <span v-if="timesheet.isLocked(d)" class="badge lock-badge" data-status="LOCKED">Locked</span>
             </th>
             <th scope="col" class="total-col">Total</th>
           </tr>
@@ -295,7 +315,11 @@ onMounted(async () => {
                 </span>
               </span>
             </th>
-            <td v-for="d in timesheet.days" :key="d" :class="{ today: d === today, weekend: isWeekend(d) }">
+            <td
+              v-for="d in timesheet.days"
+              :key="d"
+              :class="{ today: d === today, weekend: isWeekend(d), locked: timesheet.isLocked(d) }"
+            >
               <button
                 type="button"
                 class="cell num"
@@ -304,12 +328,12 @@ onMounted(async () => {
                   nonbillable: cells.get(r.key)?.get(d)?.billable === false,
                 }"
                 :aria-label="cellLabel(r, d, cells.get(r.key)?.get(d))"
-                :title="cells.get(r.key)?.get(d)?.note ?? undefined"
-                :disabled="timesheet.readOnly"
+                :title="timesheet.isLocked(d) ? 'Locked for invoicing' : (cells.get(r.key)?.get(d)?.note ?? undefined)"
+                :disabled="cellDisabled(d)"
                 @click="openCell(r, d)"
               >
                 <template v-if="cells.get(r.key)?.has(d)">{{ fmt(cells.get(r.key)!.get(d)!.hours) }}</template>
-                <AppIcon v-else-if="!timesheet.readOnly" name="plus" :size="14" class="add-icon" />
+                <AppIcon v-else-if="!cellDisabled(d)" name="plus" :size="14" class="add-icon" />
                 <span v-if="cells.get(r.key)?.get(d)?.note" class="note-dot" aria-hidden="true" />
               </button>
             </td>
@@ -329,7 +353,12 @@ onMounted(async () => {
               v-for="(t, i) in dayTotals"
               :key="i"
               class="num"
-              :class="{ over: t > DAY_WARN_HOURS, today: timesheet.days[i] === today, weekend: isWeekend(timesheet.days[i]) }"
+              :class="{
+                over: t > DAY_WARN_HOURS,
+                today: timesheet.days[i] === today,
+                weekend: isWeekend(timesheet.days[i]),
+                locked: timesheet.isLocked(timesheet.days[i]),
+              }"
               :title="t > DAY_WARN_HOURS ? `More than ${DAY_WARN_HOURS} h on this day` : undefined"
             >
               {{ t > 0 ? fmt(t) : '–' }}
@@ -341,7 +370,7 @@ onMounted(async () => {
     </div>
 
     <footer class="sheet-footer">
-      <form v-if="!timesheet.readOnly" class="add-row" @submit.prevent="addRow">
+      <form v-if="!timesheet.readOnly && !timesheet.allLocked" class="add-row" @submit.prevent="addRow">
         <label class="sr-only" for="add-row">Add a project and task row</label>
         <select id="add-row" v-model="newRow">
           <option value="" disabled>Add a project / task…</option>
@@ -355,6 +384,7 @@ onMounted(async () => {
       <div class="legend muted">
         <span><span class="swatch nb" aria-hidden="true" /> Non-billable</span>
         <span><span class="note-dot static" aria-hidden="true" /> Has a note</span>
+        <span v-if="timesheet.lockedDays.length"><span class="swatch lk" aria-hidden="true" /> Locked</span>
       </div>
 
       <button
@@ -690,6 +720,36 @@ tr:hover .add-icon,
   height: 10px;
   border-radius: 2px;
   background: repeating-linear-gradient(-45deg, #f6f7f9, #f6f7f9 3px, #d9dce3 3px, #d9dce3 6px);
+}
+
+.swatch.lk {
+  display: inline-block;
+  width: 14px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--locked-soft);
+  border: 1px solid var(--border-strong);
+}
+
+/* Locked days: greyed and read-only (the server and DB refuse writes anyway). */
+.grid .locked,
+.grid thead th.locked {
+  background: var(--locked-soft);
+}
+
+.grid td.locked .cell {
+  color: var(--muted);
+}
+
+.grid td.locked .cell.filled {
+  background: transparent;
+  border-style: dashed;
+}
+
+.lock-badge {
+  margin-top: 4px;
+  padding: 0 7px;
+  font-size: 0.68rem;
 }
 
 .submit {

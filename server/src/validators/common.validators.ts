@@ -1,5 +1,17 @@
 import { z } from 'zod';
-import { isLocalDateTime, isRealDate, isValidTimeZone } from '../utils/time';
+import { isLocalDateTime, isMonth, isRealDate, isValidTimeZone } from '../utils/time';
+
+export const REASON_MIN = 3;
+export const REASON_MAX = 500;
+
+// Free-text reason for a reject or an unlock (same bounds as the DB CHECK constraints).
+export const reasonText = z
+  .string()
+  .trim()
+  .min(REASON_MIN, `Give a reason of at least ${REASON_MIN} characters`)
+  .max(REASON_MAX, `Reason cannot exceed ${REASON_MAX} characters`);
+
+export const month = z.string().refine(isMonth, 'Use YYYY-MM');
 
 export const dateOnly = z
   .string()
