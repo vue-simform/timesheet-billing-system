@@ -4,8 +4,8 @@ import * as entryService from '../services/entry.service';
 import type { CreateEntryInput, ListEntriesQuery, UpdateEntryInput } from '../validators/entry.validators';
 
 export async function list(req: Request, res: Response) {
-  const entries = await entryService.listEntries(authUser(req), req.query as unknown as ListEntriesQuery);
-  res.json({ data: { entries } });
+  const result = await entryService.listEntries(authUser(req), req.query as unknown as ListEntriesQuery);
+  res.json({ data: result });
 }
 
 export async function get(req: Request, res: Response) {

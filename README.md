@@ -25,6 +25,8 @@ On start, the server container runs `prisma migrate deploy`, then seeds demo dat
 
 All demo accounts use the password **`Demo@Pass2026`** (local demo data only).
 
+The login page lists these accounts under **Demo accounts**. Clicking one fills in the form, and you still press **Sign in**. The list appears in `npm run dev` and in the Docker build (compose passes the `VITE_DEMO_LOGIN=true` build arg, next to `SEED_DEMO_DATA`). Any other production build leaves it out, and the demo password isn't in the bundle.
+
 | Email | Role | Manager | Lands on |
 |-------|------|---------|----------|
 | `finance@example.com` | Finance | – | Lock periods |
@@ -83,7 +85,7 @@ Integration tests use a separate `<db>_test` database (e.g. `timesheet_test`). E
 
 ```
 server/
-  prisma/            schema.prisma + migrations (incl. hand-written trigger SQL in Phase 4)
+  prisma/            schema.prisma + migrations (incl. hand-written CHECK and trigger SQL)
   src/
     config/          env loading + validation (Zod)
     routes/          URL -> controller wiring
@@ -129,6 +131,11 @@ The spec leaves these open. Each choice and its reason is recorded here; to be c
 | Empty week | Submitting a week with no entries → **400** | Nothing to approve |
 | Submit/edit races | Entry writes and submit/approve/reject take the same per-user-week advisory lock | An edit can never land "between" a submit/approve and its status check |
 | JWT storage | **`httpOnly; Secure; SameSite=Strict` cookie** set by the server at login and cleared at logout. Never localStorage. The client keeps only the user profile (from `/api/auth/me`) in Pinia | localStorage is readable by any XSS. An httpOnly cookie isn't, and SameSite=Strict plus an Origin check on writes blocks CSRF for this same-origin app (changed from the original plan for security) |
+| Lock scope and month mapping | A lock covers one calendar month for **all projects**. `workDate` is already the project-local date, so the trigger checks `date_trunc('month', workDate)` directly, with no timezone math in SQL. An UPDATE checks both the OLD and the NEW month, so an entry can't be moved out of (or into) a locked month | Keeps the trigger simple; the timezone rule is applied once, when `workDate` is computed |
+| One active lock per month | A `BEFORE INSERT` trigger on `LockedPeriod` rejects a second row for the same month while one has `unlockedAt IS NULL` (→ **409**) | A partial unique index would be cleaner, but Prisma 6 drops indexes it can't model (see `.claude/rules/database.md`). Triggers are safe |
+| Lock vs in-flight edit (race) | Locking takes `pg_advisory_xact_lock(month)` (exclusive); the `enforce_period_lock` trigger takes `pg_advisory_xact_lock_shared(month)` before it checks `LockedPeriod`. A lock waits for in-flight entry writes to commit; any write that starts afterwards sees the lock and fails | No entry can ever be committed after its own month's lock. Tested with two concurrent transactions |
+| Unlock and relock (stretch) | Unlock sets `unlockedAt`, `unlockedById` and `unlockReason` (3–500 chars) on the lock row; a CHECK keeps all three null or all set. Relocking inserts a **new** row and writes a `RELOCK` audit event that references the previous lock | Lock rows are never reused, so the history of locks, unlocks and relocks stays visible and distinguishable from the original lock |
+| Lock vs submissions | Submit, approve and reject never write `TimeEntry`, so they still work on weeks that overlap a locked month. Locking is allowed even when that month has unapproved (DRAFT/SUBMITTED/REJECTED) weeks; the lock response and the Finance screen list those weeks as a warning. On a rejected week, the contributor can only change days outside the locked month | Finance decides when to lock; the system never blocks invoicing because of a late approval, but it shows what is still pending |
 
 ### Time entry API (Phase 2)
 
@@ -137,7 +144,7 @@ All routes need the auth cookie; `/entries` is contributor-only and always scope
 | Method | Route | Notes |
 |--------|-------|-------|
 | GET | `/api/projects` | Projects + tasks the caller may use (contributor: their manager's projects) |
-| GET | `/api/entries?from=YYYY-MM-DD&to=YYYY-MM-DD` | Range required, at most 93 days |
+| GET | `/api/entries?from=YYYY-MM-DD&to=YYYY-MM-DD` | Range required, at most 93 days. Returns `{ entries, lockedMonths }`; `lockedMonths` (`["2026-10"]`) lets the grid show locked days read-only |
 | GET | `/api/entries/:id` | 404 if it isn't yours |
 | POST | `/api/entries` | `{ projectId, taskId, hours, billable, note?, workDate }` or `{ …, startedAt: "2026-11-18T06:00", timezone: "Asia/Kolkata" }`. Returns `201 { entry, warnings[] }` |
 | PATCH | `/api/entries/:id` | Any subset of the fields above (changing project requires `taskId`). Returns `{ entry, warnings[] }` |
@@ -170,7 +177,7 @@ APPROVED  --any entry create/edit/delete--> 409     (nothing changes)
 | GET | `/api/submissions/week?weekStart=YYYY-MM-DD` | Contributor | Status of my week; a never-submitted week is `{ id: null, status: "DRAFT" }` |
 | POST | `/api/submissions` | Contributor | `{ weekStart }` (must be a Monday). 400 if the week has no hours, 409 if already submitted/approved |
 | GET | `/api/submissions?status=SUBMITTED&limit=50` | Manager | Direct reports' weeks with `totalHours`/`billableHours` (one SQL aggregate). `status`: SUBMITTED (default) / APPROVED / REJECTED; `limit` ≤ 100 |
-| GET | `/api/submissions/:id` | Owner or owner's manager | `{ submission, entries[], audit[] }`; anyone else gets 404 |
+| GET | `/api/submissions/:id` | Owner or owner's manager | `{ submission, entries[], audit[], lockedMonths[] }`; anyone else gets 404. `lockedMonths` (Phase 4) lets the review warn before sending back a week the contributor can't fully change |
 | POST | `/api/submissions/:id/approve` | Manager | Only from SUBMITTED (else 409). Another team's manager → 403 |
 | POST | `/api/submissions/:id/reject` | Manager | `{ reason }` (3–500 chars). From SUBMITTED or APPROVED (else 409) |
 
@@ -215,6 +222,7 @@ Full rules: [CLAUDE.md](CLAUDE.md) and [.claude/rules/](.claude/rules/).
 | Auth | bcrypt cost 12, same 401 and timing for unknown email and wrong password, JWT pinned to HS256 with issuer/audience, token only read from the cookie, `Cache-Control: no-store` on all API responses, open-redirect-safe post-login redirect |
 | Database | Native `uuid` keys; CHECK constraints (hours 0–24 in 0.25 steps, Monday week starts, whole-month locks, lowercase emails); composite FK so an entry's task always belongs to its project; append-only `AuditLog` trigger; FK indexes; one entry per user/task/day |
 | Submissions | Manager actions check `managerId` (403), reads scoped in the query (404); per-user-week advisory lock shared with entry writes; status re-read under the lock; state CHECK constraint; audit row in the same transaction; team list is one bounded aggregate query |
+| Period lock | `enforce_period_lock` trigger on every `TimeEntry` INSERT/UPDATE/DELETE (old and new month); shared/exclusive month advisory lock so a lock never misses an in-flight write; one active lock per month and immutable lock history enforced by trigger; Finance-only routes; `LOCK`/`UNLOCK`/`RELOCK` audited in the same transaction |
 | Entries | Ownership checked inside every query (404 for others' IDs); strict Zod (unknown fields rejected, so no `userId` injection); per-user/day advisory lock for the 24 h rule; bounded list ranges (≤ 93 days); day/week totals in one indexed SQL aggregate; client fetches only the visible week and cancels stale requests |
 | Process | Request/header/keep-alive timeouts, graceful shutdown with a drain deadline, crash on unhandled rejections |
 | Containers | Non-root server and nginx, multi-stage images with prod deps only, healthchecks, `no-new-privileges`, Postgres and API bound to 127.0.0.1 |
@@ -228,9 +236,86 @@ Full rules: [CLAUDE.md](CLAUDE.md) and [.claude/rules/](.claude/rules/).
 - [x] **Phase 1** – Schema, seed, auth (Demo Fri Nov 6)
 - [x] **Phase 2** – Time entries (Demo Fri Nov 13)
 - [x] **Phase 3** – Weekly submit, approval, audit (Demo Tue Nov 17)
-- [ ] Phase 4 – Period lock (Thu Nov 19)
+- [x] **Phase 4** – Period lock (Thu Nov 19)
 - [ ] Phase 5 – Rollups and budget report (Mon Nov 23)
 - [ ] Phase 6 – Hardening, tests, docs (Final: Wed Nov 25)
+
+### Phase 4 – Period lock (Thu Nov 19)
+
+**Schema / migrations**
+- Add `unlockedById` (FK + index) and `unlockReason` to `LockedPeriod`, a CHECK so the unlock fields are all null or all set, and `RELOCK` to `AuditAction`.
+- Hand-written SQL migration: the `enforce_period_lock` trigger on `TimeEntry` (`BEFORE INSERT OR UPDATE OR DELETE`, shared advisory lock per month, raises `PERIOD_LOCKED` with a fixed SQLSTATE) and the one-active-lock-per-month trigger on `LockedPeriod`.
+- Fix the stale "partial unique index" comment at the top of `schema.prisma`.
+
+**API** (Finance only; other roles get 403)
+
+| Method | Route | Notes |
+|--------|-------|-------|
+| GET | `/api/locks?year=YYYY` | Locks for that year, including unlocked ones (`active: false`), oldest first per month |
+| GET | `/api/locks/pending?month=YYYY-MM` | Preview before locking: `{ pendingWeeks[], pendingTotal }`, weeks with hours in the month that aren't APPROVED (≤ 100 listed) |
+| POST | `/api/locks` | `{ month: "YYYY-MM" }`. 201 `{ lock, pendingWeeks[], pendingTotal }`; 409 if already locked. Writes a `LOCK` (or `RELOCK`) audit row |
+| POST | `/api/locks/:id/unlock` | Stretch. `{ reason }` (3–500 chars). 409 if already unlocked. Writes an `UNLOCK` audit row |
+
+Contributors don't call these; `GET /api/entries` returns `lockedMonths` for the visible range instead.
+
+- Entry service: app-level pre-check returns a friendly **423** ("October 2026 is locked for invoicing…") before the write; the error handler maps the trigger's `PERIOD_LOCKED` to 423 too.
+- Client: Finance "Period locks" screen (year view, lock with a pending-weeks preview, unlock with a reason, history of unlocks); locked days are read-only in the weekly grid with a "Locked" badge.
+
+**As built**
+- Trigger errors carry fixed SQLSTATEs: `PL423` `PERIOD_LOCKED`, `PL409` `PERIOD_ALREADY_LOCKED`, `PL400` `LOCK_HISTORY_IMMUTABLE`.
+- `LockedPeriod` rows are history: a trigger blocks DELETE, any edit other than the one-time unlock, and a second unlock.
+- The month advisory key is `(hashtext('period_lock'), year*12 + month-1)`, separate from the per-user day/week keys.
+- `TimeEntry(workDate)` index added for month-wide scans (pending weeks now, monthly rollups in Phase 5).
+
+**Tests** (`tests/locks.test.ts`, never skipped)
+- Create, edit, delete, and moving an entry out of a locked month through the API → all **423**.
+- The same three through raw SQL (`$executeRaw`, bypassing the service) → `PERIOD_LOCKED`.
+- Contributor or manager calling the lock routes → 403; a second lock on the same month → 409.
+- Race: an entry write held open in one transaction while another locks the month → the lock waits, and no entry is committed after the lock.
+- Unlock → writes succeed; relock → new row + `RELOCK` audit event.
+
+**Demo 5 script (walkthrough Q1)**
+1. As `finance@example.com`, lock October 2026. The response lists any weeks still pending.
+2. As Asha in Postman: `POST`, `PATCH` and `DELETE` on an October entry → **423 Period locked**.
+3. In `psql`, `UPDATE "TimeEntry" SET hours = 1 WHERE ...` on an October row → `ERROR: PERIOD_LOCKED`. The lock holds even without the API.
+4. Show the `LOCK` row in `AuditLog`.
+
+### Phase 5 – Rollups and budget report (Mon Nov 23)
+
+All computed on read with one SQL `GROUP BY` each (see Design decisions). Managers see only their own projects; Finance sees all projects; contributors get 403.
+
+| Method | Route | Notes |
+|--------|-------|-------|
+| GET | `/api/reports/rollup?groupBy=person\|project\|month&from=YYYY-MM&to=YYYY-MM` | Total, billable and non-billable hours. `groupBy` maps to columns through a fixed whitelist; range ≤ 36 months |
+| GET | `/api/reports/budget?from=YYYY-MM&to=YYYY-MM` | Per project: `budgetHours`, logged hours, remaining, % used, `overBudget` flag. Delta Support Desk shows as over budget in the seed |
+
+- Client: Reports page (filters debounced ≈ 300 ms) and a budget table with over-budget rows highlighted.
+- Tests: exact match against the seeded totals in the table above; 403 for contributors; a manager can't see the other team's projects.
+
+### Phase 6 – Hardening, tests, docs (Final: Wed Nov 25)
+
+- `scripts/seed-large.ts`: two years of simulated entries across many projects, inserted with `createMany` in batches of 1,000.
+- `EXPLAIN ANALYZE` for the rollup and budget queries against that seed, any indexes added in response, and the before/after plans recorded in `docs/perf.md`.
+- Final pass on the test plan below, the `npm audit --omit=dev` check, and a fresh `docker compose up --build` from a clean clone.
+
+## Test plan (spec §6 → automated tests)
+
+| Spec check | Test file | Status |
+|------------|-----------|--------|
+| Bad input rejected before business logic (negative hours, unknown project/task, `2026-02-30`) | `entries.test.ts` › *rejects bad input with 400 and writes nothing* | ✅ |
+| No anonymous path | `auth.test.ts` › *no anonymous access* (every new route is added here) | ✅ |
+| Contributor can't read or change another user's entry by ID | `entries.test.ts` › *another contributor's entry* | ✅ |
+| Manager can only approve and view their own reports' weeks | `submissions.test.ts` › *manager review* | ✅ |
+| Submit, approve and reject leave an audit trace | `submissions.test.ts` | ✅ |
+| Database rejects impossible states | `dbConstraints.test.ts` | ✅ |
+| Timezone rule (IST → New York lands on the previous day) | `time.test.ts` | ✅ |
+| **Lock: create, edit and delete through the API all rejected** | `locks.test.ts` › *through the API* | ✅ |
+| **Lock: same writes via raw SQL fail in the database** | `locks.test.ts` › *through raw SQL* | ✅ |
+| Lock and unlock leave an audit trace | `locks.test.ts` | ✅ |
+| Lock vs in-flight edit never leaves an entry after its lock | `locks.test.ts` › *race* | ✅ |
+| Rollups and budget report are correct and role-scoped | `reports.test.ts` | Phase 5 |
+| Rollups and budget report stay fast at 2 years of data | `docs/perf.md` (EXPLAIN ANALYZE) | Phase 6 |
+| `docker compose up` with only `.env` | Manual check from a clean clone | Phase 6 |
 
 ## Known notes
 

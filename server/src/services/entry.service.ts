@@ -2,10 +2,11 @@ import { AuditAction, Prisma, Role, SubmissionStatus, type TimeEntry } from '@pr
 import { prisma } from '../lib/prisma';
 import { HttpError } from '../utils/HttpError';
 import type { AuthUser } from '../utils/jwt';
-import { dateOnlyToDb, dbToDateOnly, weekBounds, workDateFromLocalStart } from '../utils/time';
+import { dateOnlyToDb, dbToDateOnly, monthLabel, monthOf, monthsInRange, weekBounds, workDateFromLocalStart } from '../utils/time';
 import type { CreateEntryInput, ListEntriesQuery, UpdateEntryInput } from '../validators/entry.validators';
 import { lockUserDays, lockUserWeeks } from './advisoryLocks';
 import * as auditService from './audit.service';
+import { activeLockedMonths } from './lock.service';
 import { projectScope } from './project.service';
 
 export const DAY_WARN_HOURS = 12;
@@ -78,9 +79,15 @@ interface ReopenedWeek {
  *  - APPROVED  -> 409, nothing changes (the manager must reject the week first)
  *  - SUBMITTED -> moved back to DRAFT; the caller records the audit row once the write is known
  *  - DRAFT / REJECTED / no submission -> editable as is
- * Phase 4 adds the locked-period pre-check (423) here.
+ *  - any date in a locked month -> 423 (checked first). This is only the friendly message: the
+ *    enforce_period_lock trigger is the real guard and also catches a lock that lands after this check.
  */
 async function assertEditable(tx: Tx, userId: string, dates: string[]): Promise<ReopenedWeek[]> {
+  const [locked] = await activeLockedMonths(tx, dates.map((d) => monthOf(d)));
+  if (locked) {
+    throw HttpError.locked(`${monthLabel(locked)} is locked for invoicing. Entries in it can't be added, changed or removed.`);
+  }
+
   const weeks = [...new Set(dates.map((d) => weekBounds(d).weekStart))].sort((a, b) => a.localeCompare(b));
   // Same lock submit/approve/reject take, so a status change can't slip in between this check and the write.
   await lockUserWeeks(tx, userId, weeks);
@@ -183,13 +190,17 @@ function isUniqueViolation(err: unknown) {
 
 const DUPLICATE_ENTRY = 'An entry for this task on this day already exists. Edit it instead.';
 
-export async function listEntries(user: AuthUser, query: ListEntriesQuery): Promise<EntryDto[]> {
-  const rows = await prisma.timeEntry.findMany({
-    where: { userId: user.id, workDate: { gte: dateOnlyToDb(query.from), lte: dateOnlyToDb(query.to) } },
-    select: entrySelect,
-    orderBy: [{ workDate: 'asc' }, { createdAt: 'asc' }],
-  });
-  return rows.map(toDto);
+// My entries in the range, plus which of its months are locked (the grid shows those days read-only).
+export async function listEntries(user: AuthUser, query: ListEntriesQuery): Promise<{ entries: EntryDto[]; lockedMonths: string[] }> {
+  const [rows, lockedMonths] = await Promise.all([
+    prisma.timeEntry.findMany({
+      where: { userId: user.id, workDate: { gte: dateOnlyToDb(query.from), lte: dateOnlyToDb(query.to) } },
+      select: entrySelect,
+      orderBy: [{ workDate: 'asc' }, { createdAt: 'asc' }],
+    }),
+    activeLockedMonths(prisma, monthsInRange(query.from, query.to)),
+  ]);
+  return { entries: rows.map(toDto), lockedMonths };
 }
 
 export async function getEntry(user: AuthUser, id: string): Promise<EntryDto> {

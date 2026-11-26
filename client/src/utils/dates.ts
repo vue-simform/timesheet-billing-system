@@ -38,8 +38,38 @@ export function formatDay(date: string): string {
   return dayLabel.format(parse(date));
 }
 
+const weekdayLabel = new Intl.DateTimeFormat('en-GB', { weekday: 'short', timeZone: 'UTC' });
+const dayMonthLabel = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+
+// Grid column headers: "Mon" on top, "19 Oct" below.
+export function formatWeekday(date: string): string {
+  return weekdayLabel.format(parse(date));
+}
+
+export function formatDayMonth(date: string): string {
+  return dayMonthLabel.format(parse(date));
+}
+
+export function isWeekend(date: string): boolean {
+  const dow = parse(date).getUTCDay();
+  return dow === 0 || dow === 6;
+}
+
 export function formatWeek(monday: string): string {
   return `${rangeLabel.format(parse(monday))} – ${rangeLabel.format(parse(addDays(monday, 6)))}`;
+}
+
+const monthLabel = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const monthShortLabel = new Intl.DateTimeFormat('en-GB', { month: 'short', timeZone: 'UTC' });
+
+// 'YYYY-MM' -> 'October 2026'
+export function formatMonth(month: string): string {
+  return monthLabel.format(parse(`${month}-01`));
+}
+
+// 'YYYY-MM' -> 'Oct'
+export function formatMonthShort(month: string): string {
+  return monthShortLabel.format(parse(`${month}-01`));
 }
 
 // A server timestamp (ISO with offset) shown in the viewer's profile timezone.

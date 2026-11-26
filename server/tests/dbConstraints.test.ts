@@ -55,6 +55,42 @@ describe('database constraints', () => {
     ).rejects.toThrow(/LockedPeriod_month_check/);
   });
 
+  it('rejects a note longer than 500 characters', async () => {
+    const e = await anyEntry();
+    await expect(
+      prisma.$executeRaw`INSERT INTO "TimeEntry" (id, "userId", "projectId", "taskId", "workDate", hours, billable, note, "updatedAt")
+        VALUES (gen_random_uuid(), ${e.userId}::uuid, ${e.projectId}::uuid, ${e.taskId}::uuid, '2026-10-05', 1, true, ${'x'.repeat(501)}, now())`,
+    ).rejects.toThrow(/TimeEntry_note_length_check/);
+  });
+
+  it('rejects a blank task name', async () => {
+    const e = await anyEntry();
+    await expect(prisma.task.create({ data: { projectId: e.projectId, name: '   ' } })).rejects.toThrow(
+      /Task_name_length_check/,
+    );
+  });
+
+  it('refuses to delete a weekly submission that still has entries', async () => {
+    const e = await anyEntry();
+    // Own rows in a far-future (never locked) week; the transaction always rolls back, so shared seed data is untouched.
+    await expect(
+      prisma.$transaction(async (tx) => {
+        const sub = await tx.weeklySubmission.create({
+          data: { userId: e.userId, weekStart: new Date('2030-01-07') },
+          select: { id: true },
+        });
+        await tx.timeEntry.create({
+          data: {
+            userId: e.userId, projectId: e.projectId, taskId: e.taskId, workDate: new Date('2030-01-07'),
+            hours: 1, billable: true, submissionId: sub.id,
+          },
+        });
+        await tx.weeklySubmission.delete({ where: { id: sub.id } });
+        throw new Error('delete was allowed');
+      }),
+    ).rejects.toThrow(/TimeEntry_submissionId_fkey|Foreign key constraint/i);
+  });
+
   it('keeps the audit log append-only', async () => {
     const e = await anyEntry();
     const row = await prisma.auditLog.create({

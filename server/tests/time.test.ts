@@ -2,8 +2,13 @@ import {
   daysBetween,
   dbToDateOnly,
   dateOnlyToDb,
+  isMonth,
   isRealDate,
   isValidTimeZone,
+  monthBounds,
+  monthLabel,
+  monthOf,
+  monthsInRange,
   weekBounds,
   workDateFromLocalStart,
 } from '../src/utils/time';
@@ -53,6 +58,25 @@ describe('weekBounds (Monday to Sunday)', () => {
   it('spans a month boundary', () => {
     expect(weekBounds('2026-11-01')).toEqual({ weekStart: '2026-10-26', weekEnd: '2026-11-01' });
   });
+});
+
+describe('month helpers (lock granularity)', () => {
+  it.each([
+    ['2026-10', '2026-10-01', '2026-10-31'],
+    ['2026-11', '2026-11-01', '2026-11-30'],
+    ['2028-02', '2028-02-01', '2028-02-29'],
+    ['2026-12', '2026-12-01', '2026-12-31'],
+  ])('bounds %s as %s..%s', (month, start, end) => {
+    expect(monthBounds(month)).toEqual({ start, end });
+  });
+  it('maps a date to its month', () => expect(monthOf('2026-10-31')).toBe('2026-10'));
+  it('lists the months a range touches, across a year boundary', () => {
+    expect(monthsInRange('2026-11-30', '2027-01-03')).toEqual(['2026-11', '2026-12', '2027-01']);
+    expect(monthsInRange('2026-10-26', '2026-11-01')).toEqual(['2026-10', '2026-11']);
+    expect(monthsInRange('2026-10-19', '2026-10-25')).toEqual(['2026-10']);
+  });
+  it('labels a month in English', () => expect(monthLabel('2026-10')).toBe('October 2026'));
+  it.each(['2026-13', '2026-00', '2026-1', '2026-10-01', '26-10'])('rejects month %s', (m) => expect(isMonth(m)).toBe(false));
 });
 
 describe('date-only round trip', () => {

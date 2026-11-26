@@ -36,7 +36,10 @@ export function apiErrorMessage(error: unknown): string {
     case 409:
       return data?.error?.message ?? 'Week already approved';
     case 423:
-      return 'This period is locked';
+      // The server names the locked month ("October 2026 is locked for invoicing…") when it can.
+      return data?.error?.message && data.error.message !== 'This period is locked'
+        ? data.error.message
+        : 'This period is locked';
     case 429:
       return 'Too many requests. Please wait a moment and try again.';
     default:
