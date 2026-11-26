@@ -1,6 +1,6 @@
 // Raw-SQL extras that Prisma can't model live in the migrations:
 //   - CHECK constraints (hours range/step, Monday weekStart, lowercase email, submission status <-> fields,
-//     whole-month locks, unlock fields all-or-none, ...)
+//     whole-month locks, unlock fields all-or-none, text lengths: note <= 500, names 1..200, ...)
 //   - AuditLog append-only trigger
 //   - enforce_period_lock trigger on TimeEntry (the period lock; never bypass it)
 //   - one_active_lock_per_month trigger on LockedPeriod (a trigger, not a partial unique index:
@@ -108,7 +108,8 @@ model TimeEntry {
   user       User              @relation(fields: [userId], references: [id], onDelete: Restrict)
   project    Project           @relation(fields: [projectId], references: [id], onDelete: Restrict)
   task       Task              @relation(fields: [taskId, projectId], references: [id, projectId], onDelete: Restrict)
-  submission WeeklySubmission? @relation(fields: [submissionId], references: [id], onDelete: SetNull)
+  // Restrict: deleting a submission must never silently turn its submitted/approved entries back into drafts.
+  submission WeeklySubmission? @relation(fields: [submissionId], references: [id], onDelete: Restrict)
 
   // One entry per user, task and day: one grid cell. Duplicates get a 409.
   @@unique([userId, taskId, workDate])
