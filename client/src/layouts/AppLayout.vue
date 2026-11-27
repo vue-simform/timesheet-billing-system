@@ -18,6 +18,7 @@ const NAV: NavItem[] = [
   { to: '/timesheet', label: 'My timesheet', icon: 'clock', roles: ['CONTRIBUTOR'] },
   { to: '/approvals', label: 'Approvals', icon: 'inbox', roles: ['MANAGER'] },
   { to: '/finance', label: 'Period locks', icon: 'lock', roles: ['FINANCE'] },
+  { to: '/reports', label: 'Reports', icon: 'chart', roles: ['MANAGER', 'FINANCE'] },
 ];
 
 const auth = useAuthStore();

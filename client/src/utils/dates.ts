@@ -67,6 +67,19 @@ export function formatMonth(month: string): string {
   return monthLabel.format(parse(`${month}-01`));
 }
 
+// 'YYYY-MM' plus n months (n may be negative) -> 'YYYY-MM'
+export function addMonths(month: string, n: number): string {
+  const d = parse(`${month}-01`);
+  d.setUTCMonth(d.getUTCMonth() + n);
+  return format(d).slice(0, 7);
+}
+
+// Inclusive count of months from `from` to `to` (both 'YYYY-MM').
+export function monthSpan(from: string, to: string): number {
+  const index = (m: string) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7));
+  return index(to) - index(from) + 1;
+}
+
 // 'YYYY-MM' -> 'Oct'
 export function formatMonthShort(month: string): string {
   return monthShortLabel.format(parse(`${month}-01`));

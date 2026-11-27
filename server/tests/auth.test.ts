@@ -170,6 +170,8 @@ describe('no anonymous access', () => {
     ['get', '/api/locks/pending?month=2026-10'],
     ['post', '/api/locks'],
     ['post', `/api/locks/${someId}/unlock`],
+    ['get', '/api/reports/rollup?groupBy=project&from=2026-10&to=2026-10'],
+    ['get', '/api/reports/budget'],
   ];
 
   it.each(protectedRoutes)('%s %s returns 401 without a token', async (method, path) => {

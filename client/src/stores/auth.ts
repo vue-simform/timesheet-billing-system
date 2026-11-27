@@ -5,6 +5,7 @@ import type { User } from '@/types/auth';
 import { useApprovalsStore } from './approvals';
 import { useLocksStore } from './locks';
 import { useProjectsStore } from './projects';
+import { useReportsStore } from './reports';
 import { useTimesheetStore } from './timesheet';
 
 // Holds only the user profile. The session itself is the httpOnly cookie, which JS cannot read.
@@ -48,6 +49,7 @@ export const useAuthStore = defineStore('auth', () => {
     useTimesheetStore().reset();
     useApprovalsStore().reset();
     useLocksStore().reset();
+    useReportsStore().reset();
   }
 
   return { user, isAuthenticated, ensureSession, login, logout, clear };
