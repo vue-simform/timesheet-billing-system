@@ -409,6 +409,7 @@ select {
   text-align: right;
 }
 
+.data-table tbody tr:last-child th,
 .data-table tbody tr:last-child td {
   border-bottom: none;
 }

@@ -174,19 +174,21 @@ onMounted(() => {
             <td>
               <span class="badge" :data-status="row.active ? 'LOCKED' : 'OPEN'">{{ row.active ? 'Locked' : 'Open' }}</span>
             </td>
-            <td class="details">
-              <span v-if="row.active">
-                Locked by {{ row.active.lockedBy.name }} · {{ formatDateTime(row.active.lockedAt, userTz) }}
-              </span>
-              <span v-else class="muted">Entries can be changed</span>
-              <span v-for="h in row.history" :key="h.id" class="history muted">
-                <AppIcon name="unlock" :size="13" />
-                Unlocked by {{ h.unlockedBy?.name }} · {{ h.unlockedAt ? formatDateTime(h.unlockedAt, userTz) : '' }}:
-                “{{ h.unlockReason }}”
-              </span>
+            <td>
+              <div class="details">
+                <span v-if="row.active">
+                  Locked by {{ row.active.lockedBy.name }} · {{ formatDateTime(row.active.lockedAt, userTz) }}
+                </span>
+                <span v-else class="muted">Entries can be changed</span>
+                <span v-for="h in row.history" :key="h.id" class="history muted">
+                  <AppIcon name="unlock" :size="13" />
+                  Unlocked by {{ h.unlockedBy?.name }} · {{ h.unlockedAt ? formatDateTime(h.unlockedAt, userTz) : '' }}:
+                  “{{ h.unlockReason }}”
+                </span>
+              </div>
             </td>
             <td class="actions-col">
-              <button v-if="row.active" type="button" class="ghost" :disabled="busy" @click="openUnlock(row)">
+              <button v-if="row.active" type="button" class="danger-outline" :disabled="busy" @click="openUnlock(row)">
                 <AppIcon name="unlock" :size="16" /> Unlock…
               </button>
               <button v-else type="button" :disabled="busy" @click="openLock(row.month)">
