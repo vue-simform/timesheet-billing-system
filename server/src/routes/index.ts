@@ -5,6 +5,7 @@ import { projectRouter } from './project.routes';
 import { entryRouter } from './entry.routes';
 import { submissionRouter } from './submission.routes';
 import { lockRouter } from './lock.routes';
+import { reportRouter } from './report.routes';
 
 export const apiRouter = Router();
 
@@ -14,4 +15,4 @@ apiRouter.use('/projects', projectRouter);
 apiRouter.use('/entries', entryRouter);
 apiRouter.use('/submissions', submissionRouter);
 apiRouter.use('/locks', lockRouter);
-// Phase 5: reports
+apiRouter.use('/reports', reportRouter);

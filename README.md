@@ -121,7 +121,7 @@ The spec leaves these open. Each choice and its reason is recorded here; to be c
 | One entry per cell | Unique `(userId, taskId, workDate)`; a duplicate returns **409** and the UI edits the existing entry | The weekly grid has exactly one cell per task per day |
 | Who logs to which project | A contributor can log only to projects run by **their own manager**; anything else returns 404 | Matches the approval chain; no separate assignment table needed |
 | Day total over 24 h | **Hard 400**. Saves for the same user+day are serialised with a Postgres advisory lock, so concurrent saves can't slip past the check | A 24 h cap per entry alone still allows 13 h + 13 h |
-| Rollups | **Computed on read** with SQL `GROUP BY` + indexes (stretch: materialized view for locked months) | Always correct, nothing to keep in sync |
+| Rollups | **Computed on read**: one SQL `GROUP BY` per request, nothing stored | Always correct, nothing to keep in sync. A stored rollup would need updating on every entry write and could drift; computed on read, a locked month's totals can't change because its rows can't. Measured at 274k entries: 20–80 ms (see Phase 5) |
 | Hours storage | `Decimal(5,2)`, 0.25 h increments | Avoids float rounding in invoices |
 | Week definition | Monday to Sunday, in the project timezone | Simple, documented |
 | Audit log | Append-only `AuditLog` (actor, action, entity, before/after JSON, timestamp), written in the same transaction as the change | Evidence for invoice disputes |
@@ -237,8 +237,8 @@ Full rules: [CLAUDE.md](CLAUDE.md) and [.claude/rules/](.claude/rules/).
 - [x] **Phase 2** – Time entries (Demo Fri Nov 13)
 - [x] **Phase 3** – Weekly submit, approval, audit (Demo Tue Nov 17)
 - [x] **Phase 4** – Period lock (Thu Nov 19)
-- [ ] Phase 5 – Rollups and budget report (Mon Nov 23)
-- [ ] Phase 6 – Hardening, tests, docs (Final: Wed Nov 25)
+- [x] **Phase 5** – Rollups and budget report (Mon Nov 23)
+- [ ] Phase 6 – Hardening, tests, docs (Final: Wed Nov 25): checks done, fresh-clone `docker compose up` still to verify
 
 ### Phase 4 – Period lock (Thu Nov 19)
 
@@ -286,17 +286,31 @@ All computed on read with one SQL `GROUP BY` each (see Design decisions). Manage
 
 | Method | Route | Notes |
 |--------|-------|-------|
-| GET | `/api/reports/rollup?groupBy=person\|project\|month&from=YYYY-MM&to=YYYY-MM` | Total, billable and non-billable hours. `groupBy` maps to columns through a fixed whitelist; range ≤ 36 months |
-| GET | `/api/reports/budget?from=YYYY-MM&to=YYYY-MM` | Per project: `budgetHours`, logged hours, remaining, % used, `overBudget` flag. Delta Support Desk shows as over budget in the seed |
+| GET | `/api/reports/rollup?groupBy=project&from=2026-10&to=2026-10` | `{ groupBy, from, to, rows[], totals, truncated }`. Each row has its keys (`userId/userName`, `projectId/projectName`, `month`) plus `totalHours`, `billableHours`, `nonBillableHours`. `groupBy` is one or more of `person`, `project`, `month`, comma-separated (e.g. `project,month`), mapped to SQL through a fixed whitelist. Range ≤ 36 months; at most 1,000 rows (`truncated: true` beyond that; `totals` always covers everything) |
+| GET | `/api/reports/budget?asOf=2026-10` | `{ asOf, projects[], truncated }`. Per project: `budgetHours`, `loggedHours`, `billableHours`, `nonBillableHours`, `remainingHours`, `percentUsed`, `overBudget`. Budget is the project's lifetime allocation, so hours count from the first entry; `asOf` stops at the end of that month, omit it for all hours so far. Projects with no hours show 0 |
 
-- Client: Reports page (filters debounced ≈ 300 ms) and a budget table with over-budget rows highlighted.
-- Tests: exact match against the seeded totals in the table above; 403 for contributors; a manager can't see the other team's projects.
+Months are calendar months of `workDate`, i.e. in each project's timezone (the same rule as the lock).
+
+- Client: **Reports** page for managers and finance: the budget table (over-budget rows in red, usage bars) and a totals table with group-by and month-range filters (debounced 300 ms, stale requests cancelled).
+- Tests (`reports.test.ts`): exact totals against the October 2026 seed (by project, person, month, project × month, and the budget report with Delta at 150 %), 403 for contributors, managers see only their own projects, and 400 for bad `groupBy`, months, ranges and unknown params.
+
+**Performance.** Checked with `EXPLAIN ANALYZE` against 274k entries (300 contributors, 44 projects, Jan 2025 – Sep 2026), loaded inside a transaction that was rolled back:
+
+| Query | Plan | Time |
+|-------|------|-----:|
+| Finance, by person, one month | Bitmap index scan on `TimeEntry(workDate)` | 21 ms |
+| Manager, project × month, 12 months (7 % of rows) | Parallel seq scan; Postgres prefers it over the index at this share of the table | 71 ms |
+| Budget, all projects, all time (original: join, then group) | Every entry joined to Project and User, then grouped | 387 ms |
+| Budget, all projects, all time (**shipped**: group TimeEntry by project first, then join) | One parallel pass over TimeEntry, 44 groups joined | 77 ms |
+
+Aggregating before joining cut the budget report 5×, so that version ships. Rewriting the manager scope as a join instead of `IN (…)` was slower (105 ms), so the rollup keeps `IN`. No new index was needed. An all-time budget has to read every entry, so its time grows with the table; if that ever matters, a materialized view of locked months is the next step (locked months can't change, so it never goes stale).
 
 ### Phase 6 – Hardening, tests, docs (Final: Wed Nov 25)
 
-- `scripts/seed-large.ts`: two years of simulated entries across many projects, inserted with `createMany` in batches of 1,000.
-- `EXPLAIN ANALYZE` for the rollup and budget queries against that seed, any indexes added in response, and the before/after plans recorded in `docs/perf.md`.
-- Final pass on the test plan below, the `npm audit --omit=dev` check, and a fresh `docker compose up --build` from a clean clone.
+- [x] Typecheck, `npm test` (253 tests), `npm run build` in both packages, `npm audit --omit=dev` (no new advisories from our dependencies; see Known notes).
+- [x] Report query plans at 274k entries (above).
+- [ ] A fresh `docker compose up --build` from a clean clone.
+- Optional (spec §8, not started): a standalone two-year seed script and `docs/perf.md`.
 
 ## Test plan (spec §6 → automated tests)
 
@@ -313,10 +327,10 @@ All computed on read with one SQL `GROUP BY` each (see Design decisions). Manage
 | **Lock: same writes via raw SQL fail in the database** | `locks.test.ts` › *through raw SQL* | ✅ |
 | Lock and unlock leave an audit trace | `locks.test.ts` | ✅ |
 | Lock vs in-flight edit never leaves an entry after its lock | `locks.test.ts` › *race* | ✅ |
-| Rollups and budget report are correct and role-scoped | `reports.test.ts` | Phase 5 |
-| Rollups and budget report stay fast at 2 years of data | `docs/perf.md` (EXPLAIN ANALYZE) | Phase 6 |
+| Rollups and budget report are correct and role-scoped | `reports.test.ts` | ✅ |
+| Rollups and budget report stay fast at years of data (no summing in Node) | One SQL aggregate each; `EXPLAIN ANALYZE` at 274k entries in Phase 5 above | ✅ |
 | `docker compose up` with only `.env` | Manual check from a clean clone | Phase 6 |
 
 ## Known notes
 
-- `npm audit` in `server/` reports a high-severity advisory in `deepmerge-ts`, pulled in by the Prisma 6 CLI (`@prisma/config`). The only fix is Prisma 7, which is a breaking upgrade (driver adapters, new generator). It affects the migration CLI, not request handling, so we stay on Prisma 6 for this POC.
+- `npm audit` in `server/` reports high-severity advisories in `deepmerge-ts` and `effect`, both pulled in by the Prisma 6 CLI (`@prisma/config`). The only fix is Prisma 7, which is a breaking upgrade (driver adapters, new generator). It affects the migration CLI, not request handling, so we stay on Prisma 6 for this POC.

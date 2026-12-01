@@ -49,6 +49,12 @@ export const router = createRouter({
       component: () => import('@/views/FinanceView.vue'),
       meta: { roles: ['FINANCE'], title: 'Finance' },
     },
+    {
+      path: '/reports',
+      name: 'reports',
+      component: () => import('@/views/ReportsView.vue'),
+      meta: { roles: ['MANAGER', 'FINANCE'], title: 'Reports' },
+    },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 });
