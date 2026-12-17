@@ -3,6 +3,7 @@
 //     whole-month locks, unlock fields all-or-none, text lengths: note <= 500, names 1..200, ...)
 //   - AuditLog append-only trigger
 //   - enforce_period_lock trigger on TimeEntry (the period lock; never bypass it)
+//   - forbid_truncate triggers on TimeEntry, LockedPeriod and AuditLog (TRUNCATE skips row triggers)
 //   - one_active_lock_per_month trigger on LockedPeriod (a trigger, not a partial unique index:
 //     Prisma 6 drops indexes it can't model)
 

@@ -7,7 +7,7 @@ paths:
 # Testing rules
 
 - Stack: Vitest + Supertest against `createApp()`; no listening port needed. Env defaults are in `tests/setup.ts`.
-- Unit tests may mock `lib/prisma`. Integration tests run against the **separate `<db>_test` database** (see `tests/testDb.ts`), prepared once per run by `tests/globalSetup.ts` (migrate deploy → truncate → deterministic seed). Postgres must be up: `docker compose up -d db`.
+- Unit tests may mock `lib/prisma`. Integration tests run against the **separate `<db>_test` database** (see `tests/testDb.ts`), prepared once per run by `tests/globalSetup.ts` (drop schema → migrate deploy → deterministic seed). Postgres must be up: `docker compose up -d db`.
 - Use `loginAs(app, USERS.x)` from `tests/helpers.ts` to get a Cookie header; never sign tokens by hand except in tests that check forged or expired tokens.
 - Tests that mutate seed data must undo it or create their own rows, because other files share the seeded database.
 - **Every new endpoint ships with tests for:** the happy path, 401 without a token, 403 for the wrong role/manager, 404 for another user's resource, and 400 for invalid input.

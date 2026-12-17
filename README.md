@@ -71,7 +71,7 @@ docker compose up -d db          # tests need Postgres
 cd server && npm test
 ```
 
-Integration tests use a separate `<db>_test` database (e.g. `timesheet_test`). Each run applies migrations with `migrate deploy`, truncates the tables, and loads the same deterministic seed. The setup refuses to run against any database whose name doesn't end in `_test`.
+Integration tests use a separate `<db>_test` database (e.g. `timesheet_test`). Each run drops the test schema, applies every migration with `migrate deploy`, and loads the same deterministic seed. The setup refuses to run against any database whose name doesn't end in `_test`.
 
 ## Authentication
 
@@ -134,6 +134,8 @@ The spec leaves these open. Each choice and its reason is recorded here; to be c
 | Lock scope and month mapping | A lock covers one calendar month for **all projects**. `workDate` is already the project-local date, so the trigger checks `date_trunc('month', workDate)` directly, with no timezone math in SQL. An UPDATE checks both the OLD and the NEW month, so an entry can't be moved out of (or into) a locked month | Keeps the trigger simple; the timezone rule is applied once, when `workDate` is computed |
 | One active lock per month | A `BEFORE INSERT` trigger on `LockedPeriod` rejects a second row for the same month while one has `unlockedAt IS NULL` (→ **409**) | A partial unique index would be cleaner, but Prisma 6 drops indexes it can't model (see `.claude/rules/database.md`). Triggers are safe |
 | Lock vs in-flight edit (race) | Locking takes `pg_advisory_xact_lock(month)` (exclusive); the `enforce_period_lock` trigger takes `pg_advisory_xact_lock_shared(month)` before it checks `LockedPeriod`. A lock waits for in-flight entry writes to commit; any write that starts afterwards sees the lock and fails | No entry can ever be committed after its own month's lock. Tested with two concurrent transactions |
+| `TRUNCATE` | Always refused on `TimeEntry`, `LockedPeriod` and `AuditLog` by statement-level triggers (`TRUNCATE_FORBIDDEN`) | `TRUNCATE` skips row triggers, so it would otherwise erase locked entries, every lock, or the audit trail |
+| Two changes to one entry at once | Update and delete lock the entry's row (`SELECT … FOR UPDATE`) before reading it; the second waits and then works on the committed row | The second change can't undo the first, or check the wrong week |
 | Unlock and relock (stretch) | Unlock sets `unlockedAt`, `unlockedById` and `unlockReason` (3–500 chars) on the lock row; a CHECK keeps all three null or all set. Relocking inserts a **new** row and writes a `RELOCK` audit event that references the previous lock | Lock rows are never reused, so the history of locks, unlocks and relocks stays visible and distinguishable from the original lock |
 | Lock vs submissions | Submit, approve and reject never write `TimeEntry`, so they still work on weeks that overlap a locked month. Locking is allowed even when that month has unapproved (DRAFT/SUBMITTED/REJECTED) weeks; the lock response and the Finance screen list those weeks as a warning. On a rejected week, the contributor can only change days outside the locked month | Finance decides when to lock; the system never blocks invoicing because of a late approval, but it shows what is still pending |
 
@@ -307,7 +309,7 @@ Aggregating before joining cut the budget report 5×, so that version ships. Rew
 
 ### Phase 6 – Hardening, tests, docs (Final: Wed Nov 25)
 
-- [x] Typecheck, `npm test` (253 tests), `npm run build` in both packages, `npm audit --omit=dev` (no new advisories from our dependencies; see Known notes).
+- [x] Typecheck, `npm test` (259 tests), `npm run build` in both packages, `npm audit --omit=dev` (no new advisories from our dependencies; see Known notes).
 - [x] Report query plans at 274k entries (above).
 - [ ] A fresh `docker compose up --build` from a clean clone.
 - Optional (spec §8, not started): a standalone two-year seed script and `docs/perf.md`.
@@ -325,6 +327,8 @@ Aggregating before joining cut the budget report 5×, so that version ships. Rew
 | Timezone rule (IST → New York lands on the previous day) | `time.test.ts` | ✅ |
 | **Lock: create, edit and delete through the API all rejected** | `locks.test.ts` › *through the API* | ✅ |
 | **Lock: same writes via raw SQL fail in the database** | `locks.test.ts` › *through raw SQL* | ✅ |
+| `TRUNCATE` refused on entries, locks and the audit log | `locks.test.ts`, `dbConstraints.test.ts` | ✅ |
+| Simultaneous changes to one entry don't undo each other | `entries.test.ts` › *simultaneous changes to one entry* | ✅ |
 | Lock and unlock leave an audit trace | `locks.test.ts` | ✅ |
 | Lock vs in-flight edit never leaves an entry after its lock | `locks.test.ts` › *race* | ✅ |
 | Rollups and budget report are correct and role-scoped | `reports.test.ts` | ✅ |

@@ -5,7 +5,8 @@ type Tx = Prisma.TransactionClient;
 /**
  * Transaction-scoped Postgres advisory locks (released on commit/rollback).
  *
- * Lock order is always: user-days (sorted) THEN user-weeks (sorted). Entry writes take both;
+ * Lock order is always: the TimeEntry row (update/delete only, lockMyEntry in entry.service) THEN user-days (sorted)
+ * THEN user-weeks (sorted). Entry writes take days and weeks;
  * submit/approve/reject take only the week lock. A single global order means no deadlocks.
  * Key spaces are kept apart with a 'day:'/'week:' prefix.
  */

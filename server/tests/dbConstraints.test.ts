@@ -101,4 +101,13 @@ describe('database constraints', () => {
     );
     await expect(prisma.auditLog.delete({ where: { id: row.id } })).rejects.toThrow(/AUDIT_APPEND_ONLY/);
   });
+
+  it('rejects TRUNCATE on the audit log', async () => {
+    await expect(
+      prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`TRUNCATE TABLE "AuditLog"`;
+        throw new Error('truncate was allowed'); // rolls back, so a missing guard can't empty the shared database
+      }),
+    ).rejects.toThrow(/TRUNCATE_FORBIDDEN/);
+  });
 });
