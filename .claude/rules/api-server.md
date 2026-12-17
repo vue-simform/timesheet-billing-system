@@ -24,7 +24,7 @@ paths:
 - Use correct status codes: 201 for create, 204 for delete with no body.
 
 ## Time entries
-- Every write to `TimeEntry` goes through `services/entry.service.ts`, inside a transaction that first calls `lockUserDays(tx, userId, dates)` and then `assertEditable(tx, userId, dates)` with **every** date the write touches (old and new).
+- Every write to `TimeEntry` goes through `services/entry.service.ts`, inside a transaction that (for an update or delete) first loads the entry with `lockMyEntry(tx, userId, id)`, then calls `lockUserDays(tx, userId, dates)` and then `assertEditable(tx, userId, dates)` with **every** date the write touches (old and new).
 - Phase 3 (approved week → 409, submitted week → DRAFT + audit) and Phase 4 (locked period → 423) are added inside `assertEditable`, not in controllers.
 - Contributor project access comes only from `projectScope(user)` in `services/project.service.ts`. Reuse it; never re-derive scope.
 

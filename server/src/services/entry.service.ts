@@ -51,8 +51,8 @@ const contributorOnly = (user: AuthUser) => {
  * One query: the project (if this user may log to it) plus the task only if it belongs to that project.
  * Unknown or out-of-scope project -> 404 (doesn't reveal other teams' projects). Wrong task -> 400.
  */
-async function resolveProjectAndTask(user: AuthUser, projectId: string, taskId: string) {
-  const project = await prisma.project.findFirst({
+async function resolveProjectAndTask(db: Tx | typeof prisma, user: AuthUser, projectId: string, taskId: string) {
+  const project = await db.project.findFirst({
     where: { id: projectId, ...projectScope(user) },
     select: { id: true, timezone: true, tasks: { where: { id: taskId }, select: { id: true } } },
   });
@@ -211,7 +211,7 @@ export async function getEntry(user: AuthUser, id: string): Promise<EntryDto> {
 
 export async function createEntry(user: AuthUser, input: CreateEntryInput) {
   contributorOnly(user);
-  const project = await resolveProjectAndTask(user, input.projectId, input.taskId);
+  const project = await resolveProjectAndTask(prisma, user, input.projectId, input.taskId);
   const workDate = resolveWorkDate(input, project.timezone)!;
 
   try {
@@ -241,23 +241,34 @@ export async function createEntry(user: AuthUser, input: CreateEntryInput) {
   }
 }
 
+/**
+ * Loads my entry for a change and locks its row until the transaction ends (404 if it isn't mine or is gone).
+ * Must be the FIRST step of an update or delete: a simultaneous change to the same entry waits here, then sees the
+ * committed row. Reading before locking would let the second write check the wrong day/week and undo the first.
+ */
+async function lockMyEntry(tx: Tx, userId: string, id: string): Promise<EntryRow> {
+  await tx.$queryRaw`SELECT id FROM "TimeEntry" WHERE id = ${id}::uuid AND "userId" = ${userId}::uuid FOR UPDATE`;
+  const row = await tx.timeEntry.findFirst({ where: { id, userId }, select: entrySelect });
+  if (!row) throw HttpError.notFound('Entry not found');
+  return row;
+}
+
 export async function updateEntry(user: AuthUser, id: string, input: UpdateEntryInput) {
-  const existing = await prisma.timeEntry.findFirst({ where: { id, userId: user.id }, select: entrySelect });
-  if (!existing) throw HttpError.notFound('Entry not found');
-
-  const projectId = input.projectId ?? existing.projectId;
-  const taskId = input.taskId ?? existing.taskId;
-  const project = await resolveProjectAndTask(user, projectId, taskId);
-
-  const oldDate = dbToDateOnly(existing.workDate);
-  const newDate = resolveWorkDate(input, project.timezone) ?? oldDate;
-
   try {
     return await prisma.$transaction(async (tx) => {
+      const existing = await lockMyEntry(tx, user.id, id);
+
+      const projectId = input.projectId ?? existing.projectId;
+      const taskId = input.taskId ?? existing.taskId;
+      const project = await resolveProjectAndTask(tx, user, projectId, taskId);
+
+      const oldDate = dbToDateOnly(existing.workDate);
+      const newDate = resolveWorkDate(input, project.timezone) ?? oldDate;
+
       await lockUserDays(tx, user.id, [oldDate, newDate]);
       const reopened = await assertEditable(tx, user.id, [oldDate, newDate]);
 
-      // Ownership is re-checked inside the write itself; count 0 means it vanished meanwhile.
+      // Ownership is re-checked inside the write itself.
       const { count } = await tx.timeEntry.updateMany({
         where: { id, userId: user.id },
         data: {
@@ -283,11 +294,10 @@ export async function updateEntry(user: AuthUser, id: string, input: UpdateEntry
 }
 
 export async function deleteEntry(user: AuthUser, id: string): Promise<void> {
-  const existing = await prisma.timeEntry.findFirst({ where: { id, userId: user.id }, select: entrySelect });
-  if (!existing) throw HttpError.notFound('Entry not found');
-  const date = dbToDateOnly(existing.workDate);
-
   await prisma.$transaction(async (tx) => {
+    const existing = await lockMyEntry(tx, user.id, id);
+    const date = dbToDateOnly(existing.workDate);
+
     await lockUserDays(tx, user.id, [date]);
     const reopened = await assertEditable(tx, user.id, [date]);
     const { count } = await tx.timeEntry.deleteMany({ where: { id, userId: user.id } });

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { createApp } from '../src/app';
 import { prisma } from '../src/lib/prisma';
+import { lockUserDays } from '../src/services/advisoryLocks';
 import { loginAs, USERS } from './helpers';
 
 const app = createApp();
@@ -275,5 +276,97 @@ describe('PATCH and DELETE /api/entries/:id', () => {
   it('deletes the entry', async () => {
     expect((await request(app).delete(`/api/entries/${entryId}`).set('Cookie', asha)).status).toBe(204);
     expect((await request(app).get(`/api/entries/${entryId}`).set('Cookie', asha)).status).toBe(404);
+  });
+});
+
+/**
+ * Two writes to the same entry at once. The first is a transaction held open by the test: like the entry service, it
+ * holds the day lock and has moved the entry to another date. The second goes through the API and must act on
+ * the moved entry, not on what it looked like before the first one committed.
+ * Uses ben@example.com in June 2027, which no other test touches.
+ */
+describe('simultaneous changes to one entry', () => {
+  const OLD_DAY = '2027-06-01';
+  const NEW_DAY = '2027-06-09';
+  const NEW_WEEK = '2027-06-07';
+  let benId: string;
+  let managerAId: string;
+  let entryId: string;
+
+  async function cleanUp() {
+    await prisma.timeEntry.deleteMany({
+      where: { userId: benId, workDate: { gte: new Date('2027-06-01'), lte: new Date('2027-06-30') } },
+    });
+    await prisma.weeklySubmission.deleteMany({ where: { userId: benId, weekStart: new Date(NEW_WEEK) } });
+  }
+
+  beforeAll(async () => {
+    const idOf = async (email: string) => (await prisma.user.findUniqueOrThrow({ where: { email }, select: { id: true } })).id;
+    [benId, managerAId] = await Promise.all([idOf('ben@example.com'), idOf(USERS.managerA)]);
+  });
+
+  beforeEach(async () => {
+    const res = await request(app).post('/api/entries').set('Cookie', ben).send(entryBody({ workDate: OLD_DAY, hours: 3 }));
+    expect(res.status).toBe(201);
+    entryId = res.body.data.entry.id;
+  });
+
+  afterEach(cleanUp);
+
+  async function waitUntilBlockedBy(pid: number) {
+    for (let i = 0; i < 200; i++) {
+      const [{ blocked }] = await prisma.$queryRaw<{ blocked: bigint }[]>`
+        SELECT COUNT(*) AS blocked FROM pg_stat_activity
+        WHERE datname = current_database() AND ${pid}::int = ANY(pg_blocking_pids(pid))`;
+      if (Number(blocked) > 0) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error('the second write never waited for the first');
+  }
+
+  // Moves the entry in an open transaction, starts `second`, and commits once `second` is waiting.
+  async function whileEntryIsBeingMoved(second: () => request.Test, approveNewWeek = false) {
+    let response!: Promise<request.Response>;
+    await prisma.$transaction(
+      async (tx) => {
+        const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+        await lockUserDays(tx, benId, [OLD_DAY, NEW_DAY]);
+        await tx.timeEntry.update({ where: { id: entryId }, data: { workDate: new Date(NEW_DAY) } });
+        if (approveNewWeek) {
+          const at = new Date('2027-06-10T09:00:00Z');
+          await tx.weeklySubmission.create({
+            data: { userId: benId, weekStart: new Date(NEW_WEEK), status: 'APPROVED', submittedAt: at, decidedAt: at, decidedById: managerAId },
+          });
+        }
+        response = second().then((res) => res); // .then() is what sends a supertest request
+        await waitUntilBlockedBy(pid);
+      },
+      { timeout: 10_000 },
+    );
+    return response;
+  }
+
+  const stored = () => prisma.timeEntry.findUnique({ where: { id: entryId }, select: { workDate: true, hours: true } });
+
+  it('keeps a date change when a second edit only changes the hours', async () => {
+    const res = await whileEntryIsBeingMoved(() => request(app).patch(`/api/entries/${entryId}`).set('Cookie', ben).send({ hours: 5 }));
+    expect(res.status).toBe(200);
+    expect(res.body.data.entry).toMatchObject({ workDate: NEW_DAY, hours: 5 });
+  });
+
+  it('returns 409 for an edit when the entry has just moved into an approved week', async () => {
+    const res = await whileEntryIsBeingMoved(
+      () => request(app).patch(`/api/entries/${entryId}`).set('Cookie', ben).send({ hours: 5 }),
+      true,
+    );
+    expect(res.status).toBe(409);
+    expect(await stored()).toMatchObject({ workDate: new Date(NEW_DAY) });
+    expect(Number((await stored())!.hours)).toBe(3);
+  });
+
+  it('returns 409 for a delete when the entry has just moved into an approved week', async () => {
+    const res = await whileEntryIsBeingMoved(() => request(app).delete(`/api/entries/${entryId}`).set('Cookie', ben), true);
+    expect(res.status).toBe(409);
+    expect(await stored()).not.toBeNull();
   });
 });

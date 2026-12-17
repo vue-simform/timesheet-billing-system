@@ -277,6 +277,17 @@ describe('locking a month', () => {
       await expect(prisma.timeEntry.update({ where: { id: tuesday }, data: { hours: 2 } })).rejects.toThrow(/PERIOD_LOCKED/);
     });
 
+    // TRUNCATE skips row triggers, so it needs its own guard. The transaction always rolls back: if the guard were
+    // ever missing, the test fails without emptying the shared database.
+    it('rejects TRUNCATE on TimeEntry', async () => {
+      await expect(
+        prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`TRUNCATE TABLE "TimeEntry"`;
+          throw new Error('truncate was allowed');
+        }),
+      ).rejects.toThrow(/TRUNCATE_FORBIDDEN/);
+    });
+
     it('still allows writes to an unlocked month', async () => {
       const n = await prisma.$executeRaw`UPDATE "TimeEntry" SET note = 'raw ok' WHERE id = ${aprilEntry}::uuid`;
       expect(n).toBe(1);
@@ -295,6 +306,15 @@ describe('locking a month', () => {
 
     it('rejects deleting a lock row', async () => {
       await expect(prisma.$executeRaw`DELETE FROM "LockedPeriod" WHERE id = ${lockId}::uuid`).rejects.toThrow(/LOCK_HISTORY_IMMUTABLE/);
+    });
+
+    it('rejects TRUNCATE on LockedPeriod, which would silently unlock every month', async () => {
+      await expect(
+        prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`TRUNCATE TABLE "LockedPeriod"`;
+          throw new Error('truncate was allowed');
+        }),
+      ).rejects.toThrow(/TRUNCATE_FORBIDDEN/);
     });
 
     it('rejects an unlock without all its fields', async () => {
